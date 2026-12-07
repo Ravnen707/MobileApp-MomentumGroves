@@ -74,7 +74,70 @@ public sealed class SupabaseProviderTests
     }
 
     [Test]
-    public async Task ImageRefreshDownloadsReplacementsOnceAndDropsClearedReferences()
+    public async Task FoodSaveReadsOnlyThePageContainingTheCommittedRow()
+    {
+        var handler = new ScriptedHttpHandler(_ => ScriptedHttpHandler.Json(SignedIn),
+            request =>
+            {
+                Assert.That(request.RequestUri!.AbsolutePath, Does.EndWith("/mobile_save_food"));
+                return ScriptedHttpHandler.Json("""{"status":"saved","id":420}""");
+            },
+            request =>
+            {
+                Assert.That(request.RequestUri!.AbsolutePath, Does.EndWith("/mobile_foods"));
+                using var args = System.Text.Json.JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                Assert.That(args.RootElement.GetProperty("after_id").GetInt64(), Is.EqualTo(419));
+                return ScriptedHttpHandler.Json(
+                    """[{"id":420,"version":"committed-version","name":"Server name","unit":"g","kcal":10}]""");
+            });
+        using var http = new HttpClient(handler);
+        var session = new SupabaseSessionService(Config,
+            new SupabaseSessionStorage(new MemorySecureStorage(), Config), http);
+        await session.SignInAsync("owner@example.invalid", "fake-password");
+
+        var saved = await new SupabaseFoodStore(session).SaveAsync(new() { Name = "Input" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(saved?.CloudId, Is.EqualTo(420));
+            Assert.That(saved?.CloudVersion, Is.EqualTo("committed-version"));
+            Assert.That(saved?.Name, Is.EqualTo("Server name"));
+            Assert.That(handler.Remaining, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task WeightSaveUsesTheAcknowledgedWeightWithoutReloadingProgrammes()
+    {
+        var handler = new ScriptedHttpHandler(_ => ScriptedHttpHandler.Json(SignedIn),
+            request =>
+            {
+                Assert.That(request.RequestUri!.AbsolutePath, Does.EndWith("/mobile_save_weight"));
+                return ScriptedHttpHandler.Json("""{"status":"saved","kg":12.5}""");
+            });
+        using var http = new HttpClient(handler);
+        var session = new SupabaseSessionService(Config,
+            new SupabaseSessionStorage(new MemorySecureStorage(), Config), http);
+        await session.SignInAsync("owner@example.invalid", "fake-password");
+
+        var saved = await new SupabaseTrainingStore(session).SaveWeightAsync("exercise", 12, 10);
+
+        Assert.That(saved.Kg, Is.EqualTo(12.5m));
+        Assert.That(handler.Remaining, Is.Zero);
+    }
+
+    [Test]
+    public void CancelledReadDoesNotInitializeOrSendAnRpc()
+    {
+        using var http = new HttpClient(new ScriptedHttpHandler());
+        var session = new SupabaseSessionService(Config,
+            new SupabaseSessionStorage(new MemorySecureStorage(), Config), http);
+        Assert.CatchAsync<OperationCanceledException>(() =>
+            new SupabaseFoodStore(session).GetFoodsAsync(new CancellationToken(canceled: true)));
+    }
+
+    [Test]
+    public async Task ImageLookupCachesHitsAndSkipsClearedReferences()
     {
         var directory = Directory.CreateTempSubdirectory();
         try
@@ -87,16 +150,17 @@ public sealed class SupabaseProviderTests
             var cache = new SupabaseTrainingImageCache(Config, session, http, directory.FullName);
             await session.SignInAsync("owner@example.invalid", "fake-password");
 
-            var first = await cache.RefreshAsync(ProgrammeWith("/TrainingImages/first.png"));
-            var repeat = await cache.RefreshAsync(ProgrammeWith("/TrainingImages/first.png"));
-            var replacement = await cache.RefreshAsync(ProgrammeWith("/TrainingImages/replacement.png"));
-            var cleared = await cache.RefreshAsync(ProgrammeWith(null));
+            var first = await cache.GetAsync("/TrainingImages/first.png", default);
+            var repeat = await cache.GetAsync("/TrainingImages/first.png", default);
+            var replacement = await cache.GetAsync("/TrainingImages/replacement.png", default);
+            var cleared = await cache.GetAsync("", default);
 
             Assert.Multiple(() =>
             {
-                Assert.That(repeat.Values.Single(), Is.EqualTo(first.Values.Single()));
-                Assert.That(replacement.Values.Single(), Is.Not.EqualTo(first.Values.Single()));
-                Assert.That(cleared, Is.Empty);
+                Assert.That(first, Is.Not.Null);
+                Assert.That(repeat, Is.EqualTo(first));
+                Assert.That(replacement, Is.Not.Null.And.Not.EqualTo(first));
+                Assert.That(cleared, Is.Null);
                 Assert.That(handler.Remaining, Is.Zero);
             });
         }
@@ -104,10 +168,6 @@ public sealed class SupabaseProviderTests
         {
             directory.Delete(recursive: true);
         }
-
-        static Programmes ProgrammeWith(string? reference) =>
-            new([new("group", "Group", [new("programme", "Programme", "",
-                [new("exercise", "Exercise", null, null, 1, "8", 10, 0, reference)])])]);
 
         static HttpResponseMessage Picture(HttpRequestMessage request, string filename)
         {
@@ -147,10 +207,12 @@ public sealed class SupabaseProviderTests
             var cache = new SupabaseTrainingImageCache(Config, session, http, directory.FullName);
             await session.SignInAsync("owner@example.invalid", "fake-password");
 
-            var state = await new SupabaseTrainingStore(session, cache).ReadAsync();
+            var store = new SupabaseTrainingStore(session, cache);
+            var state = await store.ReadAsync();
             Assert.That(state.Programmes!.Groups[0].Programmes[0].Exercises.Select(exercise => exercise.Kg),
                 Is.EqualTo(new decimal[] { 12, 15 }));
-            Assert.That(state.CloudImages, Is.Empty);
+            Assert.That(handler.Remaining, Is.EqualTo(1));
+            Assert.That(await store.GetImageAsync("/TrainingImages/missing.png", default), Is.Null);
             Assert.That(handler.Remaining, Is.Zero);
         }
         finally

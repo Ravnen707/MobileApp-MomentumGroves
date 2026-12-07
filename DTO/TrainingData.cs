@@ -29,9 +29,6 @@ public static class TrainingData
     public sealed record Programmes(List<TrainingGroup> Groups);
     public sealed record WeightEdit(Guid ChangeId, string ExerciseId, decimal BaseKg, decimal Kg,
         string? Status = null);
-    public sealed record TrainingState(Programmes? Programmes, List<WeightEdit> Pending, string? Version = null)
-    {
-        [JsonIgnore]
-        public IReadOnlyDictionary<string, string>? CloudImages { get; init; }
-    }
+    public sealed record WeightSave(decimal Kg, IReadOnlyList<WeightEdit>? Pending = null, decimal? ProgrammeKg = null);
+    public sealed record TrainingState(Programmes? Programmes, List<WeightEdit> Pending, string? Version = null);
 }

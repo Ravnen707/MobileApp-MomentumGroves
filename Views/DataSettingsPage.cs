@@ -9,6 +9,7 @@ namespace MomentumGroves.Mobile.Views;
 public sealed class DataSettingsPage : ContentPage
 {
     private readonly Func<SupabaseSessionService?> _session;
+    private readonly DataProvider _provider;
     private bool _signedOut;
     private readonly Label _account = new() { TextColor = Colors.White };
     private readonly Label _status = new() { TextColor = Color.FromArgb("#ecd08c") };
@@ -16,6 +17,7 @@ public sealed class DataSettingsPage : ContentPage
 
     internal DataSettingsPage(DataProvider provider, IPreferences preferences, Func<SupabaseSessionService?> session)
     {
+        _provider = provider;
         _session = session;
         Title = "Settings";
         BackgroundColor = Color.FromArgb("#101417");
@@ -66,6 +68,7 @@ public sealed class DataSettingsPage : ContentPage
                 {
                     var auth = _session()!;
                     await auth.SignInAsync(email.Text ?? "", password.Text ?? "");
+                    _provider.AccountRevision++;
                     await UpdateAccountAsync();
                     _status.Text = "Signed in. Open Food or Training to refresh shared data.";
                 }
@@ -105,6 +108,7 @@ public sealed class DataSettingsPage : ContentPage
         }
         finally
         {
+            _provider.AccountRevision++;
             _signedOut = true;
             _account.Text = "Signed out";
         }

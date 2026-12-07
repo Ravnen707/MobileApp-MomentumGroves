@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui" xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="MomentumGroves.Mobile.Views.MainPage" Title="My Foods" BackgroundColor="#101417">
-  <ScrollView>
-    <VerticalStackLayout Padding="16,20" Spacing="14">
+  <Grid RowDefinitions="Auto,*" Padding="16,20" RowSpacing="14">
+    <VerticalStackLayout Spacing="14">
       <Label Text="My Foods" FontSize="26" FontAttributes="Bold" TextColor="#eef2f1" />
       <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
         <Button x:Name="CreateTab" Grid.Column="0" Text="Add food" Clicked="ShowCreateClicked" BackgroundColor="#a6da7e" TextColor="#101417" FontSize="12" />
         <Button x:Name="ListTab" Grid.Column="1" Text="Saved foods" Clicked="ShowListClicked" BackgroundColor="#27312b" TextColor="#eef2f1" FontSize="12" />
       </Grid>
+    </VerticalStackLayout>
+    <ScrollView x:Name="CreateScroll" Grid.Row="1">
       <VerticalStackLayout x:Name="CreatePanel" Spacing="12">
         <Border Stroke="#303a40" BackgroundColor="#1a2025" StrokeShape="RoundRectangle 12" Padding="14">
           <VerticalStackLayout Spacing="10">
@@ -37,12 +39,29 @@
           </VerticalStackLayout>
         </Border>
       </VerticalStackLayout>
-      <VerticalStackLayout x:Name="ListPanel" IsVisible="False" Spacing="12">
-        <Button Text="Refresh foods" Clicked="RefreshClicked" />
-        <Entry x:Name="SearchInput" Placeholder="Search saved foods" TextChanged="SearchChanged" TextColor="#eef2f1" PlaceholderColor="#9ba9ac" BackgroundColor="#1a2025" />
-        <VerticalStackLayout x:Name="FoodsList" Spacing="8" />
-        <Label x:Name="EmptyLabel" Text="No saved foods yet." TextColor="#9ba9ac" />
-      </VerticalStackLayout>
-    </VerticalStackLayout>
-  </ScrollView>
+    </ScrollView>
+    <Grid x:Name="ListPanel" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,Auto,*" RowSpacing="12">
+      <Button Text="Refresh foods" Clicked="RefreshClicked" />
+      <Entry Grid.Row="1" x:Name="SearchInput" Placeholder="Search saved foods" TextChanged="SearchChanged" TextColor="#eef2f1" BackgroundColor="#1a2025" />
+      <CollectionView Grid.Row="2" x:Name="FoodsList" SelectionMode="None">
+        <CollectionView.EmptyView>
+          <Label x:Name="EmptyLabel" Text="No saved foods yet." TextColor="#9ba9ac" />
+        </CollectionView.EmptyView>
+        <CollectionView.ItemTemplate>
+          <DataTemplate>
+            <Border Stroke="#303a40" BackgroundColor="#1a2025" StrokeShape="RoundRectangle 10" Padding="12" Margin="0,0,0,8">
+              <VerticalStackLayout Spacing="5">
+                <Label Text="{Binding Title}" FontAttributes="Bold" TextColor="White" />
+                <Label Text="{Binding Details}" FontSize="12" TextColor="#9ba9ac" />
+                <HorizontalStackLayout Spacing="8">
+                  <Button Text="Edit" Clicked="EditFoodClicked" FontSize="12" BackgroundColor="#34413b" TextColor="White" />
+                  <Button Text="Delete" Clicked="DeleteFoodClicked" FontSize="12" BackgroundColor="#5a3335" TextColor="White" />
+                </HorizontalStackLayout>
+              </VerticalStackLayout>
+            </Border>
+          </DataTemplate>
+        </CollectionView.ItemTemplate>
+      </CollectionView>
+    </Grid>
+  </Grid>
 </ContentPage>

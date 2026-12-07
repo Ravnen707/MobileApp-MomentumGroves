@@ -17,19 +17,20 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
     private sealed record WeightResult(Guid ChangeId, string Status);
     private sealed record ServerResult(Programmes Programmes, List<WeightResult> Results);
 
+    internal string CacheAddress => connection.Address;
     public bool IsConfigured => SyncService.IsHttpsAddress(connection.Address);
     public bool UsesPrivateCertificate => connection.CertificateFingerprint.Length > 0;
     public Uri EditorAddress => new(new Uri(connection.Address), "/Training/Phone");
 
-    public async Task<TrainingState> ReadAsync()
+    public async Task<TrainingState> ReadAsync(CancellationToken token = default)
     {
         if (!IsConfigured)
             return new(null, []);
 
-        await _storageGate.WaitAsync();
+        await _storageGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            return await ReadFileAsync(CachePath(connection.Address));
+            return await ReadFileAsync(CachePath(connection.Address), token).ConfigureAwait(false);
         }
         finally
         {
@@ -37,24 +38,28 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
         }
     }
 
-    public async Task SaveWeightAsync(string exerciseId, decimal kg, decimal baseline)
+    public async Task<WeightSave> SaveWeightAsync(string exerciseId, decimal kg, decimal baseline)
     {
         var path = CachePath(connection.Address);
-        await _storageGate.WaitAsync();
+        await _storageGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var state = await ReadFileAsync(path);
-            if (state.Programmes?.Groups.SelectMany(group => group.Programmes)
-                    .SelectMany(programme => programme.Exercises).Any(exercise => exercise.Id == exerciseId &&
-                        exercise.Type != "cardio") != true)
+            var state = await ReadFileAsync(path).ConfigureAwait(false);
+            var exercise = state.Programmes?.Groups.SelectMany(group => group.Programmes)
+                .SelectMany(programme => programme.Exercises)
+                .FirstOrDefault(exercise => exercise.Id == exerciseId && exercise.Type != "cardio");
+            if (exercise is null)
                 throw new InvalidOperationException("This exercise is no longer in the saved programme.");
             var pending = state.Pending.Find(edit => edit.ExerciseId == exerciseId);
             var original = pending is { Status: null } ? pending.BaseKg : baseline;
             state.Pending.RemoveAll(edit => edit.ExerciseId == exerciseId);
             // Also record a revert while an earlier edit may still be in flight.
-            if (kg != original || pending is { Status: null })
+            var queueEdit = kg != original || pending is { Status: null };
+            if (queueEdit)
                 state.Pending.Add(new(Guid.NewGuid(), exerciseId, original, kg));
-            await WriteFileAsync(path, state);
+            if (queueEdit || pending is not null)
+                await WriteFileAsync(path, state).ConfigureAwait(false);
+            return new(queueEdit ? kg : exercise.Kg, state.Pending, exercise.Kg);
         }
         finally
         {
@@ -62,15 +67,16 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
         }
     }
 
-    public async Task DiscardConflictsAsync()
+    public async Task<IReadOnlyList<WeightEdit>> DiscardConflictsAsync()
     {
         var path = CachePath(connection.Address);
         await _storageGate.WaitAsync();
         try
         {
-            var state = await ReadFileAsync(path);
-            state.Pending.RemoveAll(edit => edit.Status is not null);
-            await WriteFileAsync(path, state);
+            var state = await ReadFileAsync(path).ConfigureAwait(false);
+            if (state.Pending.RemoveAll(edit => edit.Status is not null) > 0)
+                await WriteFileAsync(path, state).ConfigureAwait(false);
+            return state.Pending;
         }
         finally
         {
@@ -221,22 +227,15 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
                 if (File.Exists(path))
                     continue;
 
-                var temporary = path + ".tmp";
                 try
                 {
                     using var request = new HttpRequestMessage(HttpMethod.Get, image);
                     if (!string.IsNullOrEmpty(key))
                         request.Headers.Add("X-Momentum-Sync-Key", key);
                     using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-                    if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType is not
-                            ("image/jpeg" or "image/png" or "image/webp"))
-                        continue;
-
-                    await response.Content.LoadIntoBufferAsync(8_000_000, token);
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    await using (var stream = File.Create(temporary))
-                        await response.Content.CopyToAsync(stream, token);
-                    File.Move(temporary, path, overwrite: true);
+                    var mediaType = response.Content.Headers.ContentType?.MediaType;
+                    if (response.IsSuccessStatusCode && mediaType is ("image/jpeg" or "image/png" or "image/webp"))
+                        await TrainingImageFile.SaveAsync(response.Content, mediaType, path, token);
                 }
                 catch (HttpRequestException)
                 {
@@ -246,11 +245,6 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
                     break;
-                }
-                finally
-                {
-                    if (File.Exists(temporary))
-                        File.Delete(temporary);
                 }
             }
 
@@ -283,20 +277,21 @@ public sealed class TrainingSyncService(SyncService connection) : ITrainingStore
         return Path.Combine(FileSystem.AppDataDirectory, $"training-{id}.json");
     }
 
-    private static async Task<TrainingState> ReadFileAsync(string path)
+    private static async Task<TrainingState> ReadFileAsync(string path, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (!File.Exists(path))
             return new(null, []);
 
-        await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<TrainingState>(stream, Json) ?? new(null, []);
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+        return await JsonSerializer.DeserializeAsync<TrainingState>(stream, Json, token).ConfigureAwait(false) ?? new(null, []);
     }
 
     private static async Task WriteFileAsync(string path, TrainingState state)
     {
         var temporary = path + ".tmp";
-        await using (var stream = File.Create(temporary))
-            await JsonSerializer.SerializeAsync(stream, state, Json);
+        await using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            await JsonSerializer.SerializeAsync(stream, state, Json).ConfigureAwait(false);
         File.Move(temporary, path, overwrite: true);
     }
 }

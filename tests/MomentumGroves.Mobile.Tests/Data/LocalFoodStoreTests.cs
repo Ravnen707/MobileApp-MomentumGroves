@@ -17,11 +17,12 @@ public sealed class LocalFoodStoreTests
             IFoodStore store = new LocalFoodStore(directory.FullName);
             var food = (await store.GetFoodsAsync()).Single(item => item.Id == id);
             food.Kcal = 375;
-            await store.SaveAsync(food);
+            var saved = await store.SaveAsync(food);
 
             var reloaded = await new LocalFoodStore(directory.FullName).GetFoodsAsync();
             Assert.Multiple(() =>
             {
+                Assert.That(saved?.Kcal, Is.EqualTo(375));
                 Assert.That(reloaded, Has.Count.EqualTo(2));
                 Assert.That(reloaded.Single(item => item.Id == id).Kcal, Is.EqualTo(375));
                 Assert.That(reloaded.Any(item => item.Name == "Milk"), Is.True);
