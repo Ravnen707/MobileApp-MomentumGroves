@@ -297,9 +297,9 @@ public sealed class OfflineTrainingPage : ContentPage
         var detail = _provider.IsCloud
             ? "Shared training programmes. The full editor still requires the PC."
             : !_sync.IsConfigured
-            ? "Open Sync to PC from the home screen to pair and download your programmes."
+            ? "Open Settings > PC Settings to pair and download your programmes."
             : _state.Programmes is null
-                ? "Open Sync to PC from the home screen and tap Sync now to download your programmes."
+                ? "Open Settings > PC Settings and tap Sync now to download your programmes."
                 : _state.Programmes.Groups.Count == 0
                     ? "No saved programmes yet. Create one in the full editor."
                     : "Your programmes are saved on this phone.";

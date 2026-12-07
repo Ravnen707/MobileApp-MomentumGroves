@@ -10,15 +10,24 @@ public sealed class DataSettingsPage : ContentPage
 {
     private readonly Func<SupabaseSessionService?> _session;
     private readonly DataProvider _provider;
+    private readonly Action _startNutritionSync;
     private bool _signedOut;
     private readonly Label _account = new() { TextColor = Colors.White };
     private readonly Label _status = new() { TextColor = Color.FromArgb("#ecd08c") };
     private readonly VerticalStackLayout _actions = new() { Spacing = 12 };
 
-    internal DataSettingsPage(DataProvider provider, IPreferences preferences, Func<SupabaseSessionService?> session)
+    /// <summary>
+    /// Builds the existing provider configuration and authorized account sign-in screen.
+    /// </summary>
+    /// <param name="provider">The active data provider.</param>
+    /// <param name="preferences">The app connection preferences.</param>
+    /// <param name="session">The factory for the shared authenticated session.</param>
+    /// <param name="startNutritionSync">Schedules account-scoped nutrition synchronization after sign-in.</param>
+    internal DataSettingsPage(DataProvider provider, IPreferences preferences, Func<SupabaseSessionService?> session, Action startNutritionSync)
     {
         _provider = provider;
         _session = session;
+        _startNutritionSync = startNutritionSync;
         Title = "Settings";
         BackgroundColor = Color.FromArgb("#101417");
         var url = Input("Supabase project URL", preferences.Get(ProjectUrlKey, ""));
@@ -69,8 +78,9 @@ public sealed class DataSettingsPage : ContentPage
                     var auth = _session()!;
                     await auth.SignInAsync(email.Text ?? "", password.Text ?? "");
                     _provider.AccountRevision++;
+                    _startNutritionSync();
                     await UpdateAccountAsync();
-                    _status.Text = "Signed in. Open Food or Training to refresh shared data.";
+                    _status.Text = "Signed in. Open Food, Training or Nutrition to refresh shared data.";
                 }
                 finally
                 {

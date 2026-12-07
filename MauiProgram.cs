@@ -1,9 +1,11 @@
+using Microsoft.Maui.Handlers;
 using MomentumGroves.Mobile.Configuration;
 using MomentumGroves.Mobile.Data;
 using MomentumGroves.Mobile.Data.Local;
 using MomentumGroves.Mobile.Data.Supabase;
 using MomentumGroves.Mobile.Infrastructure.Supabase;
 using MomentumGroves.Mobile.Views;
+using MomentumGroves.Mobile.Views.Nutrition;
 using MomentumGroves.Mobile.Service;
 using MomentumGroves.Mobile.Service.Supabase;
 using ZXing.Net.Maui.Controls;
@@ -24,6 +26,7 @@ public static class MauiProgram
         var builder = MauiApp.CreateBuilder();
         builder.UseMauiApp<App>();
         builder.UseBarcodeReader();
+        ConfigureInputChrome();
         var url = Preferences.Default.Get(SupabaseConfiguration.ProjectUrlKey, "");
         var key = Preferences.Default.Get(SupabaseConfiguration.PublishableKey, "");
         var cloudEnabled = Preferences.Default.Get(SupabaseConfiguration.CloudEnabledKey, false);
@@ -40,6 +43,9 @@ public static class MauiProgram
             });
             builder.Services.AddSingleton<SupabaseSessionStorage>();
             builder.Services.AddSingleton<SupabaseSessionService>();
+            builder.Services.AddSingleton<NutritionOfflineStorage>();
+            builder.Services.AddSingleton<SupabaseNutritionStore>();
+            builder.Services.AddTransient<NutritionPage>();
             builder.Services.AddSingleton(services => new SupabaseTrainingImageCache(
                 services.GetRequiredService<SupabaseConfiguration>(),
                 services.GetRequiredService<SupabaseSessionService>(),
@@ -55,7 +61,8 @@ public static class MauiProgram
 
         builder.Services.AddSingleton<DataSettingsPage>(services => new(
             services.GetRequiredService<DataProvider>(), services.GetRequiredService<IPreferences>(),
-            () => services.GetService<SupabaseSessionService>()));
+            () => services.GetService<SupabaseSessionService>(),
+            () => services.GetService<SupabaseNutritionStore>()?.StartSynchronization()));
 
         builder.Services.AddSingleton<Service.SyncService>();
         builder.Services.AddSingleton<Service.TrainingSyncService>();
@@ -63,7 +70,43 @@ public static class MauiProgram
         builder.Services.AddSingleton<MainPage>();
         builder.Services.AddSingleton<OfflineTrainingPage>();
         builder.Services.AddSingleton<PcSyncPage>();
+        builder.Services.AddTransient<SettingsMenuPage>();
         builder.Services.AddSingleton<HomePage>();
         return builder.Build();
+    }
+
+    /// <summary>
+    /// Removes default Android field underlines while respecting explicit MAUI backgrounds.
+    /// </summary>
+    private static void ConfigureInputChrome()
+    {
+        EntryHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        EditorHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        PickerHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        DatePickerHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
     }
 }

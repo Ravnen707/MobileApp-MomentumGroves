@@ -1,17 +1,23 @@
 using MomentumGroves.Mobile.Configuration;
+using MomentumGroves.Mobile.Views.Nutrition;
 
 namespace MomentumGroves.Mobile.Views;
 
 public sealed class HomePage : ContentPage
 {
+    /// <summary>
+    /// Builds the home menu and resolves destinations only when selected.
+    /// </summary>
+    /// <param name="services">The destination services.</param>
+    /// <param name="provider">The active data provider.</param>
     public HomePage(IServiceProvider services, DataProvider provider)
     {
         Title = "Momentum Groves";
         BackgroundColor = Color.FromArgb("#101417");
         var content = new VerticalStackLayout
         {
-            Padding = 24,
-            Spacing = 14,
+            Padding = 20,
+            Spacing = 8,
             Children =
             {
                 new Image
@@ -24,40 +30,62 @@ public sealed class HomePage : ContentPage
             }
         };
         var buttons = new List<Button>();
-        void EnableButtons(bool enabled)
-        {
-            foreach (var button in buttons)
-                button.IsEnabled = enabled;
-        }
 
-        (string Label, Func<Page> Resolve)[] pages =
+        List<(string Label, Func<Page> Resolve)> pages =
         [
             ("Training", services.GetRequiredService<OfflineTrainingPage>),
             ("Food", services.GetRequiredService<MainPage>),
-            (provider.IsCloud ? "PC settings" : "Sync to PC", services.GetRequiredService<PcSyncPage>),
-            ("Settings", services.GetRequiredService<DataSettingsPage>)
+            ("Settings", services.GetRequiredService<SettingsMenuPage>)
         ];
+        if (provider.IsCloud)
+        {
+            pages.Insert(2, ("Nutrition", services.GetRequiredService<NutritionPage>));
+        }
         foreach (var (label, resolve) in pages)
         {
-            var sync = label is "PC settings" or "Sync to PC";
-            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(sync ? "#a6da7e" : "#27312b"), TextColor = sync ? Color.FromArgb("#101417") : Colors.White };
+            var symbol = label switch
+            {
+                "Training" => NutritionSymbol.Training, "Food" => NutritionSymbol.Food,
+                "Nutrition" => NutritionSymbol.Calories, _ => NutritionSymbol.Settings
+            };
+            var button = new Button
+            {
+                Text = label, BackgroundColor = NutritionLayout.Panel, TextColor = Colors.White,
+                BorderColor = NutritionLayout.Line, BorderWidth = 1, CornerRadius = 13, MinimumHeightRequest = 46, FontSize = 15, Padding = new Thickness(8, 3)
+            };
+            SemanticProperties.SetDescription(button, label);
             buttons.Add(button);
             button.Clicked += async (_, _) =>
             {
-                EnableButtons(false);
+                SetEnabled(buttons, false);
                 try
                 {
                     if (Navigation.NavigationStack.LastOrDefault() == this)
+                    {
                         await Navigation.PushAsync(resolve());
+                    }
                 }
                 finally
                 {
-                    EnableButtons(true);
+                    SetEnabled(buttons, true);
                 }
             };
-            content.Children.Add(button);
+            content.Children.Add(NutritionControls.IconButton(button, symbol, navigation: true));
         }
 
-        Content = content;
+        Content = new ScrollView { Content = content };
+    }
+
+    /// <summary>
+    /// Enables or disables the destination buttons during navigation.
+    /// </summary>
+    /// <param name="buttons">The home buttons.</param>
+    /// <param name="enabled">Whether taps are accepted.</param>
+    private static void SetEnabled(IEnumerable<Button> buttons, bool enabled)
+    {
+        foreach (var button in buttons)
+        {
+            button.IsEnabled = enabled;
+        }
     }
 }
