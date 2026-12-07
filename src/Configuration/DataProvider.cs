@@ -8,5 +8,5 @@ public sealed record DataProvider(bool IsCloud)
     public string FoodSuffix => IsCloud ? "" : "  • Pending sync";
     public string TrainingSaved => IsCloud
         ? "Weight saved to Supabase."
-        : "Weight saved on this phone. Open Sync to PC from the home screen to send it.";
+        : "Weight saved on this phone. Open Settings > PC Settings to send it.";
 }

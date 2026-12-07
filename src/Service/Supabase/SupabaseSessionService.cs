@@ -66,6 +66,28 @@ internal sealed class SupabaseSessionService(
             return result ?? throw new DataStoreException("Supabase returned an empty response.");
         }, token);
 
+    /// <summary>
+    /// Calls an authenticated RPC and returns its JSON without discarding unknown document properties.
+    /// </summary>
+    /// <param name="name">The exposed RPC name.</param>
+    /// <param name="parameters">The named JSON arguments.</param>
+    /// <param name="token">Cancels queued reads and rejects obsolete responses.</param>
+    /// <returns>The response JSON.</returns>
+    public Task<string> RpcJsonAsync(string name, object parameters, CancellationToken token = default)
+    {
+        return UseAsync(async client =>
+        {
+            if (client.Auth.CurrentSession is null)
+            {
+                throw new DataStoreException("Sign in to Supabase in Settings.");
+            }
+
+            var response = await client.Rpc(name, parameters).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return response.Content ?? throw new DataStoreException("Supabase returned an empty response.");
+        }, token);
+    }
+
     private async Task<T> UseAsync<T>(Func<global::Supabase.Client, Task<T>> action, CancellationToken token = default)
     {
         // The SDK exposes one mutable authenticated client and no per-RPC cancellation.

@@ -4,6 +4,7 @@ using MomentumGroves.Mobile.Data.Local;
 using MomentumGroves.Mobile.Data.Supabase;
 using MomentumGroves.Mobile.Infrastructure.Supabase;
 using MomentumGroves.Mobile.Views;
+using MomentumGroves.Mobile.Views.Nutrition;
 using MomentumGroves.Mobile.Service;
 using MomentumGroves.Mobile.Service.Supabase;
 using ZXing.Net.Maui.Controls;
@@ -40,6 +41,8 @@ public static class MauiProgram
             });
             builder.Services.AddSingleton<SupabaseSessionStorage>();
             builder.Services.AddSingleton<SupabaseSessionService>();
+            builder.Services.AddSingleton<SupabaseNutritionStore>();
+            builder.Services.AddTransient<NutritionPage>();
             builder.Services.AddSingleton(services => new SupabaseTrainingImageCache(
                 services.GetRequiredService<SupabaseConfiguration>(),
                 services.GetRequiredService<SupabaseSessionService>(),
@@ -63,6 +66,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<MainPage>();
         builder.Services.AddSingleton<OfflineTrainingPage>();
         builder.Services.AddSingleton<PcSyncPage>();
+        builder.Services.AddTransient<SettingsMenuPage>();
         builder.Services.AddSingleton<HomePage>();
         return builder.Build();
     }

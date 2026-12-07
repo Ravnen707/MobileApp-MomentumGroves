@@ -1,9 +1,15 @@
 using MomentumGroves.Mobile.Configuration;
+using MomentumGroves.Mobile.Views.Nutrition;
 
 namespace MomentumGroves.Mobile.Views;
 
 public sealed class HomePage : ContentPage
 {
+    /// <summary>
+    /// Builds the home menu and resolves destinations only when selected.
+    /// </summary>
+    /// <param name="services">The destination services.</param>
+    /// <param name="provider">The active data provider.</param>
     public HomePage(IServiceProvider services, DataProvider provider)
     {
         Title = "Momentum Groves";
@@ -24,40 +30,53 @@ public sealed class HomePage : ContentPage
             }
         };
         var buttons = new List<Button>();
-        void EnableButtons(bool enabled)
-        {
-            foreach (var button in buttons)
-                button.IsEnabled = enabled;
-        }
 
-        (string Label, Func<Page> Resolve)[] pages =
+        List<(string Label, Func<Page> Resolve)> pages =
         [
             ("Training", services.GetRequiredService<OfflineTrainingPage>),
             ("Food", services.GetRequiredService<MainPage>),
-            (provider.IsCloud ? "PC settings" : "Sync to PC", services.GetRequiredService<PcSyncPage>),
-            ("Settings", services.GetRequiredService<DataSettingsPage>)
+            ("Settings", services.GetRequiredService<SettingsMenuPage>)
         ];
+        if (provider.IsCloud)
+        {
+            pages.Insert(2, ("Nutrition", services.GetRequiredService<NutritionPage>));
+        }
         foreach (var (label, resolve) in pages)
         {
-            var sync = label is "PC settings" or "Sync to PC";
-            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(sync ? "#a6da7e" : "#27312b"), TextColor = sync ? Color.FromArgb("#101417") : Colors.White };
+            var primary = label == "Nutrition";
+            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(primary ? "#a6da7e" : "#27312b"), TextColor = primary ? Color.FromArgb("#101417") : Colors.White };
             buttons.Add(button);
             button.Clicked += async (_, _) =>
             {
-                EnableButtons(false);
+                SetEnabled(buttons, false);
                 try
                 {
                     if (Navigation.NavigationStack.LastOrDefault() == this)
+                    {
                         await Navigation.PushAsync(resolve());
+                    }
                 }
                 finally
                 {
-                    EnableButtons(true);
+                    SetEnabled(buttons, true);
                 }
             };
             content.Children.Add(button);
         }
 
         Content = content;
+    }
+
+    /// <summary>
+    /// Enables or disables the destination buttons during navigation.
+    /// </summary>
+    /// <param name="buttons">The home buttons.</param>
+    /// <param name="enabled">Whether taps are accepted.</param>
+    private static void SetEnabled(IEnumerable<Button> buttons, bool enabled)
+    {
+        foreach (var button in buttons)
+        {
+            button.IsEnabled = enabled;
+        }
     }
 }
