@@ -77,9 +77,13 @@ Choose Supabase to read and update the shared food library and training weights 
 
 **Nutrition.** With Supabase enabled and the authorized account signed in, open **Nutrition**. Select a date to view the shared diary, daily intake and the targets effective on that date. Open **Nutrition calculator** to preview or save a profile. Saving creates or updates the target for the selected date without rewriting earlier targets. Example mode runs locally and disables saving.
 
-Register manual food or drink, or choose from the food library, recipes or saved servings. Search filters loaded library pages, and **Load more** requests one additional page. Drinks use nutrition per 100 ml. Recipe and serving entries store portion nutrition so later changes to the library do not change past intake. Edit and delete affect only the selected entry. To move an entry to another date, register it on that date and delete the original separately.
+Register manual food or drink, or choose from the food library, recipes or saved servings. Search finds matches across the selected library on Supabase and returns a page at a time. Drinks use nutrition per 100 ml. Recipe and serving entries store portion nutrition so later changes to the library do not change past intake. Use **Move** beside an entry to change its date in one server transaction and keep its ID, notes and nutrition. Use **Edit day flags** to change Sick Day or Cheat Day.
 
-Nutrition uses the web project's mobile nutrition RPC migration and the same authenticated Supabase account. It has no standalone diary or offline write queue. Sick Day, Cheat Day and historical fibre status are shown from Supabase. Manage those flags on the web. If a save conflicts, review the refreshed entry or target before reapplying your inputs.
+Previously opened dates and library results can be read offline. Manual registration can be queued for a new date. Edits to existing entries, targets and flags use the last observed version or flag values. The queue is encrypted, scoped to the signed-in project and account, and survives app restarts. Replay runs on launch, on sign-in, and when connectivity returns. A network-constrained Android job also replays pending work when the app is in the background. After a force stop, reopen the app to resume synchronization.
+
+Open **Pending changes** to see drafts separately from synchronized data. Conflicting changes stay queued for review, and a registration with an uncertain result is checked using its original ID before retry. A resource with a pending change is reserved until that change is synchronized or resolved. An uncached library page or source needs a connection, and editing an existing date's targets or flags offline requires that date's last confirmed snapshot.
+
+The matching web release and the supplemental nutrition synchronization migration in the web repository must be deployed before using server search, date moves or day-flag editing. The mobile app does not run that migration.
 
 ### Data and privacy
 
@@ -193,7 +197,7 @@ Standardtilstanden gemmer dine data som lokale JSON-filer og kr?ver ingen Supaba
 
 **Madvarer.** Åbn **Add food**, vælg gram eller milliliter, og indtast næringsindhold pr. 100 g eller 100 ml. Kalorier, protein, kulhydrat og fedt er obligatoriske. Kostfibre er valgfrie. Du kan scanne en EAN- eller UPC-stregkode for at udfylde formularen, når Open Food Facts har produktet. Kontrollér værdierne, og gem. Pc’en tilføjer varen til sit madbibliotek og springer en eksisterende vare med samme navn over. Telefonen fjerner først poster, når pc’en har kvitteret for den pågældende gruppe af poster.
 
-**Ernæring.** I Supabase-tilstand åbner **Nutrition** den fælles maddagbog, hvor du kan registrere mad og drikke og gemme mål for en bestemt dato. Søgning filtrerer indlæste sider. Brug **Load more** for at hente næste side. Sygedage, spisedage og historisk fiberstatus vises fra Supabase og administreres på web. Funktionen kræver forbindelse og den godkendte konto.
+**Ernæring.** Under **Nutrition** kan du søge i hele madbiblioteket, flytte en dagbogspost til en anden dato og redigere sygedage og spisedage. Tidligere åbnede datoer kan vises uden forbindelse. Ændringer gemmes krypteret på telefonen og synkroniseres, når appen kører igen med forbindelse. Se **Pending changes** for ikke-synkroniserede ændringer og konflikter.
 
 ### Data og privatliv
 

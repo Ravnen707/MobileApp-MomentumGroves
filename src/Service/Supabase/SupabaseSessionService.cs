@@ -72,8 +72,9 @@ internal sealed class SupabaseSessionService(
     /// <param name="name">The exposed RPC name.</param>
     /// <param name="parameters">The named JSON arguments.</param>
     /// <param name="token">Cancels queued reads and rejects obsolete responses.</param>
+    /// <param name="expectedAccount">The account that owns durable queued data, when replaying.</param>
     /// <returns>The response JSON.</returns>
-    public Task<string> RpcJsonAsync(string name, object parameters, CancellationToken token = default)
+    public Task<string> RpcJsonAsync(string name, object parameters, CancellationToken token = default, string? expectedAccount = null)
     {
         return UseAsync(async client =>
         {
@@ -82,13 +83,18 @@ internal sealed class SupabaseSessionService(
                 throw new DataStoreException("Sign in to Supabase in Settings.");
             }
 
+            if (expectedAccount is not null && client.Auth.CurrentSession.User?.Id != expectedAccount)
+            {
+                throw new DataStoreException("The selected Supabase account changed before synchronization.");
+            }
+
             var response = await client.Rpc(name, parameters).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             return response.Content ?? throw new DataStoreException("Supabase returned an empty response.");
-        }, token);
+        }, token, classifyNutritionTransport: true);
     }
 
-    private async Task<T> UseAsync<T>(Func<global::Supabase.Client, Task<T>> action, CancellationToken token = default)
+    private async Task<T> UseAsync<T>(Func<global::Supabase.Client, Task<T>> action, CancellationToken token = default, bool classifyNutritionTransport = false)
     {
         // The SDK exposes one mutable authenticated client and no per-RPC cancellation.
         // Leave the gate held until an in-flight call finishes, even if its reader leaves.
@@ -126,6 +132,10 @@ internal sealed class SupabaseSessionService(
                 ? "Supabase rejected the sign-in. Check your account details."
                 : "Supabase authentication is unavailable. Try again.");
         }
+        catch (PostgrestException exception) when (classifyNutritionTransport && (exception.StatusCode == 0 || exception.StatusCode >= 500))
+        {
+            throw new NutritionConnectionException();
+        }
         catch (PostgrestException exception)
         {
             throw new DataStoreException(exception.StatusCode switch
@@ -138,6 +148,10 @@ internal sealed class SupabaseSessionService(
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             throw;
+        }
+        catch (Exception exception) when (classifyNutritionTransport && exception is (HttpRequestException or OperationCanceledException))
+        {
+            throw new NutritionConnectionException();
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
         {

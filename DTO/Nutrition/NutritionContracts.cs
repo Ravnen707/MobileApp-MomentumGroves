@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Nodes;
+using System.Text.Json.Nodes;
 
 namespace MomentumGroves.Mobile.DTO.Nutrition;
 
@@ -9,7 +9,7 @@ internal sealed record Nutrients(double? Kcal, double? Protein, double? Carbs, d
 
 internal sealed record NutritionTarget(NutritionProfile Profile, Nutrients Goals);
 
-internal sealed record NutritionSettings(string Status, string Date, JsonObject Profile, NutritionTarget? Target, string? EffectiveDate, string Version);
+internal sealed record NutritionSettings(string Status, string Date, JsonObject Profile, NutritionTarget? Target, string? EffectiveDate, string Version, bool IsCached = false);
 
 internal sealed record NutritionCalculation(NutritionTarget Target, double Bmr, double Maintenance, double? WeeklyLoss,
     double? Bmi, string? BmiCategory, IReadOnlyList<double> MacroShares);
@@ -20,7 +20,7 @@ internal sealed record LibraryPage<T>(string Status, List<T> Items, long? NextAf
 
 internal sealed record DiaryEntry(JsonObject Entry, string Version);
 
-internal sealed record DiaryDay(string Status, string Date, List<DiaryEntry> Entries, bool SickDay, bool CheatDay, bool FiberActive);
+internal sealed record DiaryDay(string Status, string Date, List<DiaryEntry> Entries, bool SickDay, bool CheatDay, bool FiberActive, bool IsCached = false);
 
 internal sealed record DiaryMutation(string Status, JsonObject? Entry, string? Version);
 
@@ -39,3 +39,10 @@ internal sealed record NutritionServing(long Id, string Name, double Weight, lon
 internal enum NutritionLibraryKind { Foods, Recipes, Servings }
 
 internal sealed record NutritionChoice(long Id, string Name, string Details, object Source);
+
+internal sealed record NutritionSearchHit(long Id, string Name, JsonObject Source);
+
+internal sealed record NutritionDayFlags(string Status, bool SickDay, bool CheatDay);
+
+internal sealed record PendingNutritionChange(Guid Id, string Rpc, string Resource, string Date, string Label,
+    JsonObject Arguments, string State = "Pending");

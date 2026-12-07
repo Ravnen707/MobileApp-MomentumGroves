@@ -1,3 +1,4 @@
+using MomentumGroves.Mobile.Service.Supabase;
 using MomentumGroves.Mobile.Views;
 namespace MomentumGroves.Mobile;
 
@@ -7,18 +8,38 @@ namespace MomentumGroves.Mobile;
 public partial class App : Application
 {
     private readonly HomePage _homePage;
+    private readonly IServiceProvider _services;
 
     /// <summary>
     /// Initializes the application.
     /// </summary>
-    public App(HomePage homePage)
+    /// <param name="homePage">The app home page.</param>
+    /// <param name="services">The app services used for deferred cloud synchronization.</param>
+    public App(HomePage homePage, IServiceProvider services)
     {
         InitializeComponent();
         _homePage = homePage;
+        _services = services;
     }
 
+    /// <summary>
+    /// Creates the navigation window and schedules pending cloud replay after launch.
+    /// </summary>
+    /// <param name="activationState">The platform activation state.</param>
+    /// <returns>The application window.</returns>
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        return new Window(new NavigationPage(_homePage));
+        var window = new Window(new NavigationPage(_homePage));
+        window.Created += (_, _) => StartNutritionSync();
+        window.Resumed += (_, _) => StartNutritionSync();
+        return window;
+    }
+
+    /// <summary>
+    /// Defers cloud queue replay until after the window becomes active.
+    /// </summary>
+    private void StartNutritionSync()
+    {
+        _ = Task.Run(() => _services.GetService<SupabaseNutritionStore>()?.StartSynchronization());
     }
 }

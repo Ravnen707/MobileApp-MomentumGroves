@@ -41,6 +41,7 @@ public static class MauiProgram
             });
             builder.Services.AddSingleton<SupabaseSessionStorage>();
             builder.Services.AddSingleton<SupabaseSessionService>();
+            builder.Services.AddSingleton<NutritionOfflineStorage>();
             builder.Services.AddSingleton<SupabaseNutritionStore>();
             builder.Services.AddTransient<NutritionPage>();
             builder.Services.AddSingleton(services => new SupabaseTrainingImageCache(
@@ -58,7 +59,8 @@ public static class MauiProgram
 
         builder.Services.AddSingleton<DataSettingsPage>(services => new(
             services.GetRequiredService<DataProvider>(), services.GetRequiredService<IPreferences>(),
-            () => services.GetService<SupabaseSessionService>()));
+            () => services.GetService<SupabaseSessionService>(),
+            () => services.GetService<SupabaseNutritionStore>()?.StartSynchronization()));
 
         builder.Services.AddSingleton<Service.SyncService>();
         builder.Services.AddSingleton<Service.TrainingSyncService>();

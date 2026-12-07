@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using MomentumGroves.Mobile.DTO.Nutrition;
 using MomentumGroves.Mobile.Service.Supabase;
 using MomentumGroves.Mobile.ViewModels;
@@ -10,7 +10,7 @@ internal sealed class NutritionLibraryPage : ContentPage
 {
     private readonly NutritionLibraryViewModel _model;
     private readonly Func<object, Page> _editor;
-    private readonly Entry _query = Field("Search loaded items");
+    private readonly Entry _query = Field("Search library");
     private readonly Label _status = Text("", true);
     private readonly Button _more;
     private readonly CollectionView _results = new() { SelectionMode = SelectionMode.Single };
@@ -18,7 +18,7 @@ internal sealed class NutritionLibraryPage : ContentPage
     private CancellationTokenSource? _request;
     private CancellationTokenSource? _debounce;
     private bool _visible;
-    private string _filter = "";
+
 
     /// <summary>
     /// Builds a paginated, searchable browser for a single library.
@@ -32,6 +32,7 @@ internal sealed class NutritionLibraryPage : ContentPage
         _editor = editor;
         Title = kind switch { NutritionLibraryKind.Recipes => "Recipes", NutritionLibraryKind.Servings => "Saved servings", _ => "Food library" };
         BackgroundColor = Color.FromArgb("#101417");
+        _query.MaxLength = 200;
         _query.TextChanged += async (_, _) => await SearchAsync();
         _results.ItemsSource = _matches;
         _results.ItemTemplate = new DataTemplate(CreateRow);
@@ -98,11 +99,12 @@ internal sealed class NutritionLibraryPage : ContentPage
                 return;
             }
 
-            _model.Apply(items, cursor);
-            foreach (var item in items.Where(Matches))
+            _model.Apply(cursor);
+            foreach (var item in items)
             {
                 _matches.Add(item);
             }
+            _more.Text = "Load more";
             _more.IsVisible = cursor is not null;
             DescribeMatches();
         }
@@ -116,6 +118,7 @@ internal sealed class NutritionLibraryPage : ContentPage
             {
                 _status.Text = Error(exception);
                 _more.Text = "Retry";
+                _more.IsVisible = true;
             }
         }
         finally
@@ -129,7 +132,7 @@ internal sealed class NutritionLibraryPage : ContentPage
     }
 
     /// <summary>
-    /// Debounces local filtering without downloading unrequested pages.
+    /// Debounces server-side search and starts at the first page of matching rows.
     /// </summary>
     /// <returns>The search task.</returns>
     private async Task SearchAsync()
@@ -142,10 +145,16 @@ internal sealed class NutritionLibraryPage : ContentPage
             await Task.Delay(250, request.Token);
             if (_visible && !request.IsCancellationRequested)
             {
-                _filter = _query.Text?.Trim() ?? "";
-                _matches = new(_model.Items.Where(Matches));
+                var query = _query.Text?.Trim() ?? "";
+                if (query == _model.Query)
+                {
+                    return;
+                }
+                _request?.Cancel();
+                _model.Reset(query);
+                _matches = [];
                 _results.ItemsSource = _matches;
-                DescribeMatches();
+                await LoadAsync();
             }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested)
@@ -162,22 +171,11 @@ internal sealed class NutritionLibraryPage : ContentPage
     }
 
     /// <summary>
-    /// Checks the current query against the item name and source description.
-    /// </summary>
-    /// <param name="item">The loaded item.</param>
-    /// <returns>Whether the item matches the query.</returns>
-    private bool Matches(NutritionChoice item)
-    {
-        return item.Name.Contains(_filter, StringComparison.OrdinalIgnoreCase) || item.Details.Contains(_filter, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// Shows empty results and indicates whether more pages are available.
+    /// Shows the current result availability without fetching additional pages.
     /// </summary>
     private void DescribeMatches()
     {
-        _status.Text = _matches.Count == 0 ? _model.NextCursor is not null ? "No matches in loaded items. Load more to continue searching." :
-            "No matching items." : _model.NextCursor is not null ? "Search covers loaded items. Load more to see more results." : "";
+        _status.Text = _matches.Count == 0 ? "No matching items." : "";
     }
 
     /// <summary>

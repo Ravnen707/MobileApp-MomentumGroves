@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using MomentumGroves.Mobile.DTO.Nutrition;
+using MomentumGroves.Mobile.Data;
 using MomentumGroves.Mobile.Service;
 using MomentumGroves.Mobile.Service.Supabase;
 using MomentumGroves.Mobile.ViewModels;
@@ -263,6 +264,14 @@ internal sealed class DiaryEditorPage : ContentPage
         {
             var saved = await _model.SaveAsync(draft);
             await CompleteAsync(saved);
+        }
+        catch (NutritionQueuedException exception)
+        {
+            _status.Text = exception.Message;
+            if (_visible)
+            {
+                await Navigation.PopAsync();
+            }
         }
         catch (Exception exception)
         {

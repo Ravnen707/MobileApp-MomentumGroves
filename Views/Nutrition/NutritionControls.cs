@@ -104,6 +104,6 @@ internal static class NutritionControls
     /// <returns>A message suitable for an inline status label.</returns>
     public static string Error(Exception error)
     {
-        return error is DataStoreException or NutritionConflictException ? error.Message : "Could not complete the request. Check the connection and try again.";
+        return error is DataStoreException or NutritionConflictException or NutritionConnectionException ? error.Message : "Could not complete the request. Check the connection and try again.";
     }
 }

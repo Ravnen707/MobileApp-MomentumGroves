@@ -322,6 +322,14 @@ internal sealed class CalculatorPage : ContentPage
             _confirmed(saved);
             _status.Text = "Dated targets saved.";
         }
+        catch (NutritionQueuedException exception)
+        {
+            _status.Text = exception.Message;
+            if (_visible)
+            {
+                await Navigation.PopAsync();
+            }
+        }
         catch (Exception exception)
         {
             if (_visible)

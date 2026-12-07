@@ -1,4 +1,5 @@
-﻿using MomentumGroves.Mobile.DTO.Nutrition;
+using System.Text.Json;
+using MomentumGroves.Mobile.DTO.Nutrition;
 using MomentumGroves.Mobile.Service.Supabase;
 
 namespace MomentumGroves.Mobile.ViewModels;
@@ -7,7 +8,7 @@ internal sealed class NutritionLibraryViewModel
 {
     private readonly SupabaseNutritionStore _store;
     public NutritionLibraryKind Kind { get; }
-    public List<NutritionChoice> Items { get; } = [];
+    public string Query { get; private set; } = "";
     public long? NextCursor { get; private set; }
     public bool Loaded { get; private set; }
 
@@ -29,6 +30,12 @@ internal sealed class NutritionLibraryViewModel
     /// <returns>The page rows and next cursor.</returns>
     public async Task<(NutritionChoice[] Items, long? Cursor)> ReadAsync(CancellationToken token)
     {
+        if (Query.Length > 0)
+        {
+            var results = await _store.SearchAsync(Kind, Query, NextCursor, token).ConfigureAwait(false);
+            return (results.Items.Select(SearchChoice).ToArray(), results.NextAfterId);
+        }
+
         switch (Kind)
         {
             case NutritionLibraryKind.Recipes:
@@ -47,15 +54,46 @@ internal sealed class NutritionLibraryViewModel
     }
 
     /// <summary>
-    /// Appends a confirmed page and advances the cursor.
+    /// Advances the cursor after a confirmed page.
     /// </summary>
-    /// <param name="items">The confirmed items.</param>
     /// <param name="cursor">The next cursor, if any.</param>
-    public void Apply(NutritionChoice[] items, long? cursor)
+    public void Apply(long? cursor)
     {
-        Items.AddRange(items);
         NextCursor = cursor;
         Loaded = true;
+    }
+
+    /// <summary>
+    /// Starts a new query without reusing the previous query's cursor.
+    /// </summary>
+    /// <param name="query">The new search term, or empty for browsing.</param>
+    public void Reset(string query)
+    {
+        Query = query;
+        NextCursor = null;
+        Loaded = false;
+    }
+
+    /// <summary>
+    /// Builds a display choice from a server-side search hit.
+    /// </summary>
+    /// <param name="hit">The matching library item.</param>
+    /// <returns>The choice used by the virtualized collection.</returns>
+    private NutritionChoice SearchChoice(NutritionSearchHit hit)
+    {
+        var json = SupabaseNutritionStore.Json;
+        switch (Kind)
+        {
+            case NutritionLibraryKind.Recipes:
+                var recipe = hit.Source.Deserialize<NutritionRecipe>(json)!;
+                return new(hit.Id, hit.Name, recipe.FinishedWeight is > 0 ? $"{recipe.FinishedWeight:0.#} g" : "Recipe", recipe);
+            case NutritionLibraryKind.Servings:
+                var serving = hit.Source.Deserialize<NutritionServing>(json)!;
+                return new(hit.Id, hit.Name, $"{serving.Weight:0.#} g", serving);
+            default:
+                var food = hit.Source.Deserialize<NutritionFood>(json)!;
+                return new(hit.Id, hit.Name, $"{food.Kcal:0.#} kcal per 100 {food.Unit}", food);
+        }
     }
 
     /// <summary>
