@@ -4,7 +4,7 @@ namespace MomentumGroves.Mobile.Views;
 
 public sealed class HomePage : ContentPage
 {
-    public HomePage(MainPage food, OfflineTrainingPage training, PcSyncPage syncPage, DataSettingsPage settings, DataProvider provider)
+    public HomePage(IServiceProvider services, DataProvider provider)
     {
         Title = "Momentum Groves";
         BackgroundColor = Color.FromArgb("#101417");
@@ -30,12 +30,17 @@ public sealed class HomePage : ContentPage
                 button.IsEnabled = enabled;
         }
 
-        var pages = new List<(string Label, Page Page)> { ("Training", training), ("Food", food) };
-        pages.Add((provider.IsCloud ? "PC settings" : "Sync to PC", syncPage));
-        pages.Add(("Settings", settings));
-        foreach (var (label, page) in pages)
+        (string Label, Func<Page> Resolve)[] pages =
+        [
+            ("Training", services.GetRequiredService<OfflineTrainingPage>),
+            ("Food", services.GetRequiredService<MainPage>),
+            (provider.IsCloud ? "PC settings" : "Sync to PC", services.GetRequiredService<PcSyncPage>),
+            ("Settings", services.GetRequiredService<DataSettingsPage>)
+        ];
+        foreach (var (label, resolve) in pages)
         {
-            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(page == syncPage ? "#a6da7e" : "#27312b"), TextColor = page == syncPage ? Color.FromArgb("#101417") : Colors.White };
+            var sync = label is "PC settings" or "Sync to PC";
+            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(sync ? "#a6da7e" : "#27312b"), TextColor = sync ? Color.FromArgb("#101417") : Colors.White };
             buttons.Add(button);
             button.Clicked += async (_, _) =>
             {
@@ -43,7 +48,7 @@ public sealed class HomePage : ContentPage
                 try
                 {
                     if (Navigation.NavigationStack.LastOrDefault() == this)
-                        await Navigation.PushAsync(page);
+                        await Navigation.PushAsync(resolve());
                 }
                 finally
                 {

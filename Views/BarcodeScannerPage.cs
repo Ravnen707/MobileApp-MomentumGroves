@@ -61,19 +61,25 @@ public sealed class BarcodeScannerPage : ContentPage
     private void OnBarcodesDetected(object? sender, BarcodeDetectionEventArgs args)
     {
         var value = args.Results.FirstOrDefault()?.Value;
-        if (string.IsNullOrWhiteSpace(value) || _completed)
-        {
+        if (string.IsNullOrWhiteSpace(value))
             return;
-        }
 
-        _completed = true;
-        _reader.IsDetecting = false;
-        MainThread.BeginInvokeOnMainThread(() => BarcodeScanned?.Invoke(this, value));
+        MainThread.BeginInvokeOnMainThread(() =>
+        {
+            if (_completed)
+                return;
+            _completed = true;
+            _reader.IsDetecting = false;
+            BarcodeScanned?.Invoke(this, value);
+        });
     }
 
     protected override void OnDisappearing()
     {
+        _completed = true;
         _reader.IsDetecting = false;
+        _reader.BarcodesDetected -= OnBarcodesDetected;
+        BarcodeScanned = null;
         base.OnDisappearing();
     }
 }

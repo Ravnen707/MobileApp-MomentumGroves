@@ -51,23 +51,26 @@ internal sealed class SupabaseSessionService(
         }
     }
 
-    public Task<(string Account, string Token)> GetImageSessionAsync() =>
-        UseAsync(client => client.Auth.CurrentSession is { User.Id: { } account, AccessToken: { } token }
-            ? Task.FromResult((account, token))
-            : throw new DataStoreException("Sign in to Supabase in Settings."));
+    public Task<(string Account, string Token)> GetImageSessionAsync(CancellationToken token = default) =>
+        UseAsync(client => client.Auth.CurrentSession is { User.Id: { } account, AccessToken: { } accessToken }
+            ? Task.FromResult((account, accessToken))
+            : throw new DataStoreException("Sign in to Supabase in Settings."), token);
 
-    public Task<T> RpcAsync<T>(string name, object parameters) where T : class =>
+    public Task<T> RpcAsync<T>(string name, object parameters, CancellationToken token = default) where T : class =>
         UseAsync(async client =>
         {
             if (client.Auth.CurrentSession is null)
                 throw new DataStoreException("Sign in to Supabase in Settings.");
-            var result = await client.Rpc<T>(name, parameters);
+            var result = await client.Rpc<T>(name, parameters).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             return result ?? throw new DataStoreException("Supabase returned an empty response.");
-        });
+        }, token);
 
-    private async Task<T> UseAsync<T>(Func<global::Supabase.Client, Task<T>> action)
+    private async Task<T> UseAsync<T>(Func<global::Supabase.Client, Task<T>> action, CancellationToken token = default)
     {
-        await _gate.WaitAsync();
+        // The SDK exposes one mutable authenticated client and no per-RPC cancellation.
+        // Leave the gate held until an in-flight call finishes, even if its reader leaves.
+        await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (_client is null)
@@ -80,11 +83,12 @@ internal sealed class SupabaseSessionService(
                     AutoRefreshToken = true,
                     AutoConnectRealtime = false
                 });
-                await client.InitializeAsync();
+                await client.InitializeAsync().ConfigureAwait(false);
                 _client = client;
             }
 
-            return await action(_client);
+            token.ThrowIfCancellationRequested();
+            return await action(_client).ConfigureAwait(false);
         }
         catch (GotrueException exception)
         {
@@ -108,6 +112,10 @@ internal sealed class SupabaseSessionService(
                 403 => "This account cannot access Momentum Groves in Supabase.",
                 _ => "Supabase could not complete the request. Check the configuration or try again."
             });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
         {

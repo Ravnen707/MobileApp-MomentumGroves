@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using MomentumGroves.Mobile.Data.Supabase;
 using System.Globalization;
 using MomentumGroves.Mobile.Configuration;
 using MomentumGroves.Mobile.Data;
@@ -12,7 +14,34 @@ public sealed class OfflineTrainingPage : ContentPage
     private readonly ITrainingStore _store;
     private readonly DataProvider _provider;
     private readonly Picker _groups = new() { Title = "Programme group", TextColor = Colors.White };
-    private readonly VerticalStackLayout _programmes = new() { Spacing = 12 };
+    private readonly CollectionView _programmes = new() { SelectionMode = SelectionMode.None };
+    private readonly ObservableCollection<TrainingRow> _rows = [];
+    private readonly Dictionary<string, WeightEdit> _pending = new();
+    private readonly Dictionary<string, ImageSource?> _imageSources = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private CancellationTokenSource? _refresh, _images;
+    private bool _visible, _bindingGroups, _writing, _reviewDrafts, _refreshAfterWrite;
+    private int _accountRevision;
+    private string? _selectedGroup;
+    private string? _pcAddress;
+    private IReadOnlyList<string> _requestedImages = [];
+    private (int First, int Last) _imageRange = (-1, -1);
+
+    private sealed class TrainingRow(string title, string? subtitle, Exercise? exercise = null) : BindableObject
+    {
+        public string Title { get; } = title;
+        public string? Subtitle { get; } = subtitle;
+        public Exercise? Exercise { get; } = exercise;
+
+        public static readonly BindableProperty PictureProperty = BindableProperty.Create(
+            nameof(Picture), typeof(ImageSource), typeof(TrainingRow));
+
+        public ImageSource? Picture
+        {
+            get => (ImageSource?)GetValue(PictureProperty);
+            set => SetValue(PictureProperty, value);
+        }
+    }
     private readonly Label _status = Text("", color: "#9ba9ac");
     private readonly Button _discard = Action("Discard unresolved phone edits");
     private readonly Button _editor = Action("Open full editor (online)");
@@ -28,22 +57,64 @@ public sealed class OfflineTrainingPage : ContentPage
         refresh.Clicked += async (_, _) => await RefreshAsync(reviewDrafts: true);
         Title = "Training";
         BackgroundColor = Color.FromArgb("#101417");
-        _groups.SelectedIndexChanged += (_, _) => ShowGroup();
+        _accountRevision = provider.AccountRevision;
+        _groups.ItemDisplayBinding = new Binding(nameof(TrainingGroup.Name));
+        _groups.SelectedIndexChanged += (_, _) =>
+        {
+            if (!_bindingGroups)
+                ShowGroup();
+        };
+        _programmes.ItemsSource = _rows;
+        _programmes.ItemTemplate = new DataTemplate(() =>
+        {
+            var cell = new ContentView { Margin = new Thickness(0, 0, 0, 8) };
+            cell.BindingContextChanged += (_, _) =>
+            {
+                if (cell.BindingContext is TrainingRow row)
+                    cell.Content = row.Exercise is { } exercise ? ExerciseCard(row, exercise) :
+                        new VerticalStackLayout
+                        {
+                            Spacing = 4,
+                            Children =
+                            {
+                                Text(row.Title, 20),
+                                new Label { Text = row.Subtitle, IsVisible = !string.IsNullOrWhiteSpace(row.Subtitle),
+                                    TextColor = Color.FromArgb("#9ba9ac"), FontSize = 14 }
+                            }
+                        };
+                else
+                    cell.Content = null;
+            };
+            return cell;
+        });
+        _programmes.Scrolled += (_, args) => LoadVisibleImages(args.FirstVisibleItemIndex, args.LastVisibleItemIndex);
         _discard.Clicked += async (_, _) =>
         {
-            if (!await DisplayAlert("Discard unresolved weights?", "Unresolved phone edits will be discarded.",
-                    "Discard", "Cancel"))
+            if (_writing || !await DisplayAlert("Discard unresolved weights?", "Unresolved phone edits will be discarded.",
+                    "Discard", "Cancel") || !_visible || _writing)
                 return;
 
+            var scope = CurrentScope;
+            BeginWrite();
             try
             {
-                await _store.DiscardConflictsAsync();
-                await ReloadAsync();
-                ShowStatus();
+                var oldPending = _pending.Keys.ToArray();
+                var pending = await Task.Run(_store.DiscardConflictsAsync);
+                if (scope == CurrentScope)
+                {
+                    IndexPending(pending);
+                    UpdateRows(oldPending.Concat(_pending.Keys));
+                    ShowStatus();
+                }
             }
             catch (Exception)
             {
-                _status.Text = "Couldn't update the training data on this phone.";
+                if (_visible && scope == CurrentScope)
+                    _status.Text = "Couldn't update the training data on this phone.";
+            }
+            finally
+            {
+                await EndWriteAsync(scope);
             }
         };
         _editor.Clicked += async (_, _) =>
@@ -52,59 +123,173 @@ public sealed class OfflineTrainingPage : ContentPage
                 await Navigation.PushAsync(new TrainingPage(_sync.EditorAddress));
         };
 
-        Content = new ScrollView
+        _discard.IsVisible = false;
+        _editor.IsVisible = false;
+        var header = new VerticalStackLayout
         {
-            Content = new VerticalStackLayout
-            {
-                Padding = 16, Spacing = 12,
-                Children = { Text("Training programmes", 24), _status, refresh, _groups, _programmes, _discard, _editor }
-            }
+            Spacing = 12,
+            Children = { Text("Training programmes", 24), _status, refresh, _groups }
         };
+        var footer = new VerticalStackLayout { Spacing = 12, Children = { _discard, _editor } };
+        var layout = new Grid { Padding = 16, RowSpacing = 12,
+            RowDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } };
+        layout.Add(header, 0, 0);
+        layout.Add(_programmes, 0, 1);
+        layout.Add(footer, 0, 2);
+        Content = layout;
     }
 
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _visible = true;
+        var address = _provider.IsCloud ? null : _sync.CacheAddress;
+        if (_accountRevision != _provider.AccountRevision || _pcAddress != address)
+        {
+            var preserveSelection = _pcAddress is null;
+            _pcAddress = address;
+            _accountRevision = _provider.AccountRevision;
+            _state = new(null, []);
+            _drafts.Clear();
+            _pending.Clear();
+            _imageSources.Clear();
+            var selection = _selectedGroup;
+            BindGroups([]);
+            if (preserveSelection)
+                _selectedGroup = selection;
+        }
+
+        foreach (var missing in _imageSources.Where(item => item.Value is null).Select(item => item.Key).ToList())
+            _imageSources.Remove(missing);
+
+        if (_writing)
+        {
+            _refreshAfterWrite = true;
+            return;
+        }
+
+        LoadVisibleImages(_imageRange.First, _imageRange.Last);
         await RefreshAsync();
+    }
+
+    protected override void OnDisappearing()
+    {
+        _visible = false;
+        _refresh?.Cancel();
+        _images?.Cancel();
+        base.OnDisappearing();
     }
 
     private async Task RefreshAsync(bool reviewDrafts = false)
     {
+        if (!_visible || _writing)
+            return;
+
+        _reviewDrafts |= reviewDrafts;
+        if (_refresh is { IsCancellationRequested: false })
+            return;
+
+        using var request = new CancellationTokenSource();
+        _refresh = request;
+        var scope = CurrentScope;
         try
         {
-            await ReloadAsync(reviewDrafts);
+            TrainingState state;
+            await _refreshGate.WaitAsync(request.Token);
+            try
+            {
+                state = await Task.Run(() => _store.ReadAsync(request.Token), request.Token);
+            }
+            finally
+            {
+                _refreshGate.Release();
+            }
+
+            if (request.IsCancellationRequested || !_visible || scope != CurrentScope)
+                return;
+
+            var groups = state.Programmes?.Groups ?? [];
+            if (_reviewDrafts)
+            {
+                foreach (var exercise in groups.SelectMany(group => group.Programmes).SelectMany(programme => programme.Exercises))
+                {
+                    if (_drafts.TryGetValue(exercise.Id, out var draft))
+                        _drafts[exercise.Id] = (draft.Text, exercise.Kg);
+                }
+
+                foreach (var missing in _imageSources.Where(item => item.Value is null).Select(item => item.Key).ToList())
+                    _imageSources.Remove(missing);
+            }
+            _reviewDrafts = false;
+
+            var previousPending = new Dictionary<string, WeightEdit>(_pending);
+            _state = state;
+            IndexPending(state.Pending);
+            var pendingChanges = previousPending.Keys.Concat(_pending.Keys).Distinct()
+                .Where(id => previousPending.GetValueOrDefault(id) != _pending.GetValueOrDefault(id));
+            BindGroups(groups, pendingChanges);
+            _editor.IsVisible = !_sync.UsesPrivateCertificate;
+            _editor.IsEnabled = _sync.IsConfigured;
             ShowStatus();
+            LoadVisibleImages(_imageRange.First, _imageRange.Last);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
         }
         catch (Exception exception)
         {
-            _groups.ItemsSource = null;
-            _programmes.Children.Clear();
-            _discard.IsVisible = false;
-            _status.Text = exception is DataStoreException ? exception.Message : "Couldn't load training data.";
+            if (!request.IsCancellationRequested && _visible && scope == CurrentScope)
+                _status.Text = exception is DataStoreException ? exception.Message : "Couldn't load training data.";
+        }
+        finally
+        {
+            if (_refresh == request)
+                _refresh = null;
         }
     }
 
-    private async Task ReloadAsync(bool reviewDrafts = false)
+    private void BindGroups(List<TrainingGroup> groups, IEnumerable<string>? changed = null)
     {
-        var selection = (_groups.SelectedItem as TrainingGroup)?.Id;
-        _state = await _store.ReadAsync();
-        var groups = _state.Programmes?.Groups ?? [];
-        if (reviewDrafts)
+        _bindingGroups = true;
+        try
         {
-            foreach (var exercise in groups.SelectMany(group => group.Programmes).SelectMany(programme => programme.Exercises))
-            {
-                if (_drafts.TryGetValue(exercise.Id, out var draft))
-                    _drafts[exercise.Id] = (draft.Text, exercise.Kg);
-            }
+            _groups.IsVisible = groups.Count > 0;
+            _groups.ItemsSource = groups;
+            _groups.SelectedIndex = groups.Count == 0 ? -1 :
+                Math.Max(0, groups.FindIndex(group => group.Id == _selectedGroup));
         }
-        _groups.IsVisible = groups.Count > 0;
-        _editor.IsVisible = !_sync.UsesPrivateCertificate;
-        _editor.IsEnabled = _sync.IsConfigured;
-        _discard.IsVisible = _state.Pending.Any(edit => edit.Status is not null);
-        _groups.ItemDisplayBinding = new Binding(nameof(TrainingGroup.Name));
-        _groups.ItemsSource = groups;
-        _groups.SelectedIndex = groups.Count == 0 ? -1 : Math.Max(0, groups.FindIndex(group => group.Id == selection));
-        ShowGroup();
+        finally
+        {
+            _bindingGroups = false;
+        }
+
+        ShowGroup(changed);
+    }
+
+    private void IndexPending(IEnumerable<WeightEdit> pending)
+    {
+        _pending.Clear();
+        foreach (var edit in pending)
+            _pending.TryAdd(edit.ExerciseId, edit);
+        _discard.IsVisible = _pending.Values.Any(edit => edit.Status is not null);
+    }
+
+    private void BeginWrite()
+    {
+        _writing = true;
+        _refresh?.Cancel();
+    }
+
+    private (int Account, string? Address) CurrentScope =>
+        (_provider.AccountRevision, _provider.IsCloud ? null : _sync.CacheAddress);
+
+    private async Task EndWriteAsync((int Account, string? Address) scope)
+    {
+        _writing = false;
+        var refresh = _refreshAfterWrite || scope != CurrentScope;
+        _refreshAfterWrite = false;
+        if (_visible && refresh)
+            await RefreshAsync();
     }
 
     private void ShowStatus(string? message = null)
@@ -118,8 +303,8 @@ public sealed class OfflineTrainingPage : ContentPage
                 : _state.Programmes.Groups.Count == 0
                     ? "No saved programmes yet. Create one in the full editor."
                     : "Your programmes are saved on this phone.";
-        var pending = _state.Pending.Count(edit => edit.Status is null);
-        var conflicts = _state.Pending.Count - pending;
+        var pending = _pending.Values.Count(edit => edit.Status is null);
+        var conflicts = _pending.Count - pending;
         _status.Text = string.Join("\n", new[]
         {
             message ?? detail,
@@ -128,35 +313,134 @@ public sealed class OfflineTrainingPage : ContentPage
         }.OfType<string>());
     }
 
-    private void ShowGroup()
+    private void ShowGroup(IEnumerable<string>? changed = null)
     {
-        _programmes.Children.Clear();
-        if (_groups.SelectedItem is not TrainingGroup group)
-            return;
-
-        foreach (var programme in group.Programmes)
+        var group = _groups.SelectedItem as TrainingGroup;
+        var previousSelection = _selectedGroup;
+        _selectedGroup = group?.Id;
+        var rows = new List<(string Title, string? Subtitle, Exercise? Exercise)>();
+        if (group is not null)
         {
-            var section = new VerticalStackLayout { Spacing = 8 };
-            section.Children.Add(Text(programme.Title, 20));
-            if (!string.IsNullOrWhiteSpace(programme.Subtitle))
-                section.Children.Add(Text(programme.Subtitle, color: "#9ba9ac"));
+            foreach (var programme in group.Programmes)
+            {
+                rows.Add((programme.Title, programme.Subtitle, null));
+                foreach (var exercise in programme.Exercises)
+                    rows.Add((exercise.Name, null, exercise));
+            }
+        }
 
-            foreach (var exercise in programme.Exercises)
-                section.Children.Add(ExerciseCard(exercise));
-            _programmes.Children.Add(section);
+        if (previousSelection != _selectedGroup || rows.Count != _rows.Count ||
+            !rows.Select(row => (row.Title, Id: row.Exercise?.Id))
+                 .SequenceEqual(_rows.Select(row => (row.Title, Id: row.Exercise?.Id))))
+        {
+            _images?.Cancel();
+            _imageRange = (-1, -1);
+            _programmes.ItemsSource = null;
+            _rows.Clear();
+            foreach (var row in rows)
+                _rows.Add(row.Exercise is { } exercise ? CreateRow(exercise) : new(row.Title, row.Subtitle));
+            _programmes.ItemsSource = _rows;
+            LoadVisibleImages(0, 5);
+            return;
+        }
+
+        var changedIds = changed?.ToHashSet() ?? [];
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.Exercise is { } exercise)
+            {
+                if (exercise != _rows[index].Exercise || changedIds.Contains(exercise.Id))
+                    _rows[index] = CreateRow(exercise);
+            }
+            else if (row.Subtitle != _rows[index].Subtitle)
+            {
+                _rows[index] = new(row.Title, row.Subtitle);
+            }
         }
     }
 
-    private Border ExerciseCard(Exercise exercise)
+    private TrainingRow CreateRow(Exercise exercise) => new(exercise.Name, null, exercise)
+    {
+        Picture = exercise.Image is { } reference ? _imageSources.GetValueOrDefault(reference) : null
+    };
+
+    private void UpdateRows(IEnumerable<string> changed, Exercise? updated = null)
+    {
+        var ids = changed.ToHashSet();
+        for (var index = 0; index < _rows.Count; index++)
+        {
+            if (_rows[index].Exercise is { } exercise && ids.Contains(exercise.Id))
+                _rows[index] = CreateRow(updated?.Id == exercise.Id ? updated : exercise);
+        }
+    }
+
+    private async void LoadVisibleImages(int first, int last)
+    {
+        if (!_visible || first < 0 || last < first || first >= _rows.Count)
+            return;
+        last = Math.Min(last, _rows.Count - 1);
+        _imageRange = (first, last);
+        var references = _rows.Skip(first).Take(last - first + 1)
+            .Select(row => row.Exercise?.Image).OfType<string>()
+            .Distinct(StringComparer.Ordinal).Where(reference => !_imageSources.ContainsKey(reference)).ToList();
+        if (_images is { IsCancellationRequested: false } && references.All(_requestedImages.Contains))
+            return;
+
+        _images?.Cancel();
+        if (references.Count == 0)
+            return;
+
+        _requestedImages = references;
+        using var request = new CancellationTokenSource();
+        _images = request;
+        try
+        {
+            await Parallel.ForEachAsync(references,
+                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = request.Token },
+                async (reference, token) =>
+                {
+                    var path = _store is SupabaseTrainingStore cloud
+                        ? await cloud.GetImageAsync(reference, token)
+                        : _sync.CachedImage(reference);
+                    await MainThread.InvokeOnMainThreadAsync(() =>
+                    {
+                        if (token.IsCancellationRequested || !_visible)
+                            return;
+                        var source = path is null ? null : ImageSource.FromFile(path);
+                        _imageSources[reference] = source;
+                        foreach (var row in _rows.Where(row => row.Exercise?.Image == reference))
+                            row.Picture = source;
+                    });
+                });
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine(exception.GetType().Name);
+        }
+        finally
+        {
+            if (_images == request)
+                _images = null;
+        }
+    }
+
+    private Border ExerciseCard(TrainingRow model, Exercise exercise)
     {
         var cardio = exercise.Type == "cardio";
         var content = new VerticalStackLayout { Spacing = 6 };
         content.Children.Add(Text(exercise.Name, 17));
-        var cachedImage = exercise.Image is { } reference
-            ? _state.CloudImages?.GetValueOrDefault(reference) ?? _sync.CachedImage(reference)
-            : null;
-        if (cachedImage is { } image)
-            content.Children.Add(new Image { Source = ImageSource.FromFile(image), HeightRequest = 140, Aspect = Aspect.AspectFit });
+        if (exercise.Image is not null)
+        {
+            var picture = new Image { HeightRequest = 140, Aspect = Aspect.AspectFit, IsVisible = model.Picture is not null };
+            picture.SetBinding(Image.SourceProperty, new Binding(nameof(TrainingRow.Picture), source: model));
+            picture.SetBinding(IsVisibleProperty, new Binding(nameof(TrainingRow.Picture), source: model,
+                converter: PictureVisibility.Instance));
+            content.Children.Add(picture);
+        }
         content.Children.Add(Text(cardio ? $"{exercise.Minutes} min" : $"{exercise.Sets} sets · {exercise.Reps} reps",
             color: "#9ba9ac"));
         if (!string.IsNullOrWhiteSpace(exercise.Description))
@@ -164,7 +448,7 @@ public sealed class OfflineTrainingPage : ContentPage
 
         if (!cardio)
         {
-            var edit = _state.Pending.Find(item => item.ExerciseId == exercise.Id);
+            var edit = _pending.GetValueOrDefault(exercise.Id);
             var entry = new Entry
             {
                 Text = _drafts.TryGetValue(exercise.Id, out var draft)
@@ -186,6 +470,8 @@ public sealed class OfflineTrainingPage : ContentPage
 
             save.Clicked += async (_, _) =>
             {
+                if (_writing)
+                    return;
                 if (!decimal.TryParse(entry.Text?.Trim().Replace(',', '.'), NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out var kg))
                 {
@@ -193,27 +479,58 @@ public sealed class OfflineTrainingPage : ContentPage
                     return;
                 }
 
+                var scope = CurrentScope;
+                BeginWrite();
                 save.IsEnabled = false;
+                entry.IsEnabled = false;
                 try
                 {
                     var baseline = edit?.Status != "conflict" && _drafts.TryGetValue(exercise.Id, out var input)
                         ? input.BaseKg : exercise.Kg;
-                    await _store.SaveWeightAsync(exercise.Id, kg, baseline);
+                    var result = await Task.Run(() => _store.SaveWeightAsync(exercise.Id, kg, baseline));
+                    if (scope != CurrentScope)
+                        return;
+
                     _drafts.Remove(exercise.Id);
-                    await ReloadAsync();
+                    var programmeKg = result.ProgrammeKg ?? result.Kg;
+                    var updated = exercise with { Kg = programmeKg };
+                    foreach (var programme in _state.Programmes?.Groups.SelectMany(group => group.Programmes) ?? [])
+                    {
+                        var index = programme.Exercises.FindIndex(item => item.Id == exercise.Id);
+                        if (index >= 0)
+                            programme.Exercises[index] = programme.Exercises[index] with { Kg = programmeKg };
+                    }
+
+                    if (result.Pending is { } pending)
+                    {
+                        var oldPending = new Dictionary<string, WeightEdit>(_pending);
+                        IndexPending(pending);
+                        UpdateRows(oldPending.Keys.Concat(_pending.Keys)
+                            .Where(id => oldPending.GetValueOrDefault(id) != _pending.GetValueOrDefault(id))
+                            .Append(exercise.Id), updated);
+                    }
+                    else
+                    {
+                        UpdateRows([exercise.Id], updated);
+                    }
+
                     ShowStatus(_provider.TrainingSaved);
                 }
                 catch (DataStoreException exception)
                 {
-                    _status.Text = exception.Message;
+                    if (_visible && scope == CurrentScope)
+                        _status.Text = exception.Message;
                 }
                 catch (Exception)
                 {
-                    _status.Text = "Couldn't complete the weight update. Check the saved weight and try again.";
+                    if (_visible && scope == CurrentScope)
+                        _status.Text = "Couldn't complete the weight update. Check the saved weight and try again.";
                 }
                 finally
                 {
+                    entry.IsEnabled = true;
                     save.IsEnabled = true;
+                    await EndWriteAsync(scope);
                 }
             };
             var row = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto), new(GridLength.Auto) },
@@ -230,6 +547,15 @@ public sealed class OfflineTrainingPage : ContentPage
             StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 10 },
             Content = content
         };
+    }
+
+    private sealed class PictureVisibility : IValueConverter
+    {
+        public static readonly PictureVisibility Instance = new();
+
+        public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value is not null;
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+            throw new NotSupportedException();
     }
 
     private static Label Text(string value, double size = 14, string color = "#eef2f1") =>

@@ -7,16 +7,13 @@ internal sealed class SupabaseTrainingStore(SupabaseSessionService session, Supa
 {
     private sealed record WeightOutcome(string Status, decimal? Kg);
 
-    public async Task<TrainingState> ReadAsync()
-    {
-        var programmes = await session.RpcAsync<Programmes>("mobile_training", new { });
-        return new(programmes, [])
-        {
-            CloudImages = images is null ? null : await images.RefreshAsync(programmes)
-        };
-    }
+    public async Task<TrainingState> ReadAsync(CancellationToken token = default) =>
+        new(await session.RpcAsync<Programmes>("mobile_training", new { }, token).ConfigureAwait(false), []);
 
-    public async Task SaveWeightAsync(string exerciseId, decimal kg, decimal baseline)
+    public Task<string?> GetImageAsync(string reference, CancellationToken token) =>
+        images?.GetAsync(reference, token) ?? Task.FromResult<string?>(null);
+
+    public async Task<WeightSave> SaveWeightAsync(string exerciseId, decimal kg, decimal baseline)
     {
         var outcome = await session.RpcAsync<WeightOutcome>("mobile_save_weight",
             new { exercise_id = exerciseId, expected_kg = baseline, requested_kg = kg });
@@ -27,7 +24,8 @@ internal sealed class SupabaseTrainingStore(SupabaseSessionService session, Supa
                 "missing" => "This exercise is unavailable. Refresh the programme.",
                 _ => "Enter a valid weight and try again."
             });
+        return new(outcome.Kg ?? throw new DataStoreException("Supabase did not return the saved weight."));
     }
 
-    public Task DiscardConflictsAsync() => Task.CompletedTask;
+    public Task<IReadOnlyList<WeightEdit>> DiscardConflictsAsync() => Task.FromResult<IReadOnlyList<WeightEdit>>([]);
 }
