@@ -254,7 +254,9 @@ internal sealed partial class SupabaseNutritionStore
                 offline ? "Pending" : "Sending");
             queue.Add(operation);
             await _offline.WriteAsync(account, QueueName, queue).ConfigureAwait(false);
+#if ANDROID
             NutritionSyncJob.Schedule();
+#endif
             if (offline)
             {
                 queueChanged = true;

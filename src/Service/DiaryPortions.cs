@@ -12,6 +12,35 @@ internal static class DiaryPortions
     private static readonly string[] NutrientKeys = ["kcal", "protein", "carbs", "fat", "fiber"];
 
     /// <summary>
+    /// Identifies a standalone manual food or a meal with one manual ingredient.
+    /// </summary>
+    public static bool IsManualFood(JsonObject entry)
+    {
+        if (entry["type"]?.ToString() == "drink")
+        {
+            return false;
+        }
+
+        var item = entry;
+        if (entry["ingredientItems"] is JsonArray { Count: > 0 } items)
+        {
+            if (items.Count != 1 || items[0] is not JsonObject ingredient)
+            {
+                return false;
+            }
+            item = ingredient;
+        }
+
+        return item["servingBasis"] is null && (item["entryMode"]?.ToString() switch
+        {
+            "manual" => true,
+            null => item["source"]?.ToString() is "Manual entry" or "Manuel registrering" ||
+                (item["source"] is null && item["per100g"] is null),
+            _ => false
+        });
+    }
+
+    /// <summary>
     /// Reads a stored numeric value, including legacy numeric strings.
     /// </summary>
     /// <param name="value">The stored JSON value.</param>
@@ -110,12 +139,12 @@ internal static class DiaryPortions
         }
         else
         {
-            var basis = Encode(new(0, 0, 0, 0, null));
-            entry[drink ? "per100ml" : "per100g"] = basis;
-            PutTotals(entry, basis, 1);
+            var emptyNutrition = Encode(new(0, 0, 0, 0, null));
+            PutTotals(entry, emptyNutrition, 1);
             if (drink)
             {
                 entry["ml"] = 100;
+                entry["per100ml"] = emptyNutrition;
             }
         }
 
@@ -130,9 +159,9 @@ internal static class DiaryPortions
     /// <param name="notes">The notes to store.</param>
     /// <param name="amount">The quantity, serving count, or mixed-meal multiplier.</param>
     /// <param name="unit">The selected measurement unit.</param>
-    /// <param name="manualBasis">Optional manual nutrition per 100 units.</param>
+    /// <param name="nutrition">Optional entered totals for manual food or per-100 values for other editable sources.</param>
     /// <returns>A full entry suitable for the single-entry RPC.</returns>
-    public static JsonObject Edit(JsonObject original, string name, string notes, double amount, string? unit, Nutrients? manualBasis)
+    public static JsonObject Edit(JsonObject original, string name, string notes, double amount, string? unit, Nutrients? nutrition)
     {
         name = name.Trim();
         if (name.Length is < 1 or > 200 || !double.IsFinite(amount) || amount <= 0 || amount > 1e100)
@@ -156,7 +185,7 @@ internal static class DiaryPortions
         var serving = entry["ingredientItems"] is JsonArray { Count: 1 } ? item?["servingBasis"] as JsonObject : null;
         var originalUnit = original["unit"]?.ToString();
         var mixed = hasIngredients && originalUnit is null;
-        if (manualBasis is null && amount == (serving is not null ? Number(item?["servingQuantity"]) ?? 1 : mixed ? 1 : originalAmount) &&
+        if (nutrition is null && amount == (serving is not null ? Number(item?["servingQuantity"]) ?? 1 : mixed ? 1 : originalAmount) &&
             (drink ? Number(entry["ml"]) == originalAmount && entry["per100ml"] is JsonObject : unit == originalUnit) &&
             Number(entry["grams"]) is double storedAmount &&
             (storedAmount > 0 || mixed) && NutrientKeys.Take(4).All(key => entry[key]?.GetValueKind() == JsonValueKind.Number))
@@ -166,12 +195,40 @@ internal static class DiaryPortions
 
         if (drink)
         {
-            var basis = manualBasis is not null ? Encode(manualBasis) :
+            var basis = nutrition is not null ? Encode(nutrition) :
                 entry["per100ml"] as JsonObject ?? BasisFromTotals(original, originalAmount);
             entry["grams"] = amount;
             entry["ml"] = amount;
             entry["per100ml"] = basis.DeepClone();
             PutTotals(entry, basis, amount / 100);
+        }
+        else if (IsManualFood(original))
+        {
+            var totals = nutrition is not null ? Encode(nutrition) : original;
+            var measurement = unit ?? originalUnit ?? item?["unit"]?.ToString() ?? "g";
+            if (item is null)
+            {
+                item = new JsonObject { ["source"] = "Manual entry" };
+                entry["ingredientItems"] = new JsonArray(item);
+            }
+            item["entryMode"] = "manual";
+            item["name"] = name;
+            item["unit"] = measurement;
+            item["grams"] = amount;
+            item.Remove("per100g");
+            PutTotals(item, totals, 1, round: false);
+            PutTotals(entry, totals, 1, round: false);
+            entry["unit"] = measurement;
+            entry["grams"] = amount;
+            entry["ingredients"] = DescribeIngredients((JsonArray)entry["ingredientItems"]!);
+            if (measurement == "pc")
+            {
+                entry.Remove("per100g");
+            }
+            else
+            {
+                entry["per100g"] = BasisFromTotals(entry, amount, round: false);
+            }
         }
         else if (hasIngredients && entry["ingredientItems"] is JsonArray items)
         {
@@ -195,24 +252,9 @@ internal static class DiaryPortions
                 factor = amount / (Number(item["servingQuantity"]) ?? 1);
             }
 
-            if (item is not null && serving is null && items.Count == 1 && item["entryMode"]?.ToString() == "manual" && !mixed)
+            foreach (var ingredient in items.OfType<JsonObject>())
             {
-                var basis = manualBasis is not null ? Encode(manualBasis) :
-                    item["per100g"] as JsonObject ?? BasisFromTotals(item, Number(item["grams"]) ?? 0);
-                item["per100g"] = basis.DeepClone();
-                item["name"] = name;
-                var measurement = unit ?? originalUnit ?? "g";
-                item["unit"] = measurement;
-                entry["unit"] = measurement;
-                item["grams"] = amount;
-                PutTotals(item, basis, amount / 100, round: false);
-            }
-            else
-            {
-                foreach (var ingredient in items.OfType<JsonObject>())
-                {
-                    ScaleIngredient(ingredient, factor);
-                }
+                ScaleIngredient(ingredient, factor);
             }
 
             if (recipeSize is > 0 && item is not null && unit != originalUnit && (unit == "pc" || unit == recipeUnit))
@@ -240,7 +282,7 @@ internal static class DiaryPortions
         }
         else
         {
-            var basis = manualBasis is not null ? Encode(manualBasis) :
+            var basis = nutrition is not null ? Encode(nutrition) :
                 entry["per100g"] as JsonObject ?? BasisFromTotals(original, originalAmount);
             entry["unit"] = unit ?? "g";
             entry["grams"] = amount;
@@ -252,11 +294,6 @@ internal static class DiaryPortions
             else
             {
                 entry["per100g"] = basis.DeepClone();
-            }
-            if (!entry.ContainsKey("ingredientItems"))
-            {
-                AddIngredient(entry, "Manual entry", "manual", amount, entry["unit"]!.ToString(),
-                    new(Number(entry["kcal"]), Number(entry["protein"]), Number(entry["carbs"]), Number(entry["fat"]), Number(entry["fiber"])), basis);
             }
         }
 
@@ -362,11 +399,12 @@ internal static class DiaryPortions
     /// </summary>
     /// <param name="entry">The portion with totals.</param>
     /// <param name="amount">Its consumed quantity.</param>
+    /// <param name="round">Whether to round the derived values.</param>
     /// <returns>The original-unit basis.</returns>
-    private static JsonObject BasisFromTotals(JsonObject entry, double amount)
+    private static JsonObject BasisFromTotals(JsonObject entry, double amount, bool round = true)
     {
         var result = new JsonObject();
-        PutTotals(result, entry, amount > 0 ? 100 / amount : 0, round: true);
+        PutTotals(result, entry, amount > 0 ? 100 / amount : 0, round);
         return result;
     }
 
