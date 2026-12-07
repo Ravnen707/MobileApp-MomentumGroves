@@ -1,6 +1,5 @@
 using System.Globalization;
 using MomentumGroves.Mobile.Data;
-using MomentumGroves.Mobile.DTO.Nutrition;
 
 namespace MomentumGroves.Mobile.Views.Nutrition;
 
@@ -15,10 +14,59 @@ internal static class NutritionControls
     /// <returns>The configured button.</returns>
     public static Button Action(string title, Func<Task> action, bool primary = false)
     {
-        var button = new Button { Text = title, BackgroundColor = Color.FromArgb(primary ? "#a6da7e" : "#34413b"),
-            TextColor = primary ? Color.FromArgb("#101417") : Colors.White };
+        var button = new Button
+        {
+            Text = title, BackgroundColor = primary ? NutritionLayout.Accent : Color.FromArgb("#233631"),
+            TextColor = primary ? NutritionLayout.Canvas : Colors.White, CornerRadius = 11, FontSize = 13,
+            MinimumHeightRequest = 44, Padding = new Thickness(7, 2),
+            BorderColor = primary ? NutritionLayout.Accent : NutritionLayout.Line, BorderWidth = 1
+        };
         button.Clicked += async (_, _) => await action();
         return button;
+    }
+
+    /// <summary>
+    /// Presents a native button with shared outline iconography and optional navigation alignment.
+    /// </summary>
+    /// <param name="button">The existing button handling taps and accessibility.</param>
+    /// <param name="icon">The decorative outline icon.</param>
+    /// <param name="navigation">Whether to left-align the label and add a chevron.</param>
+    /// <returns>The decorated native button.</returns>
+    public static View IconButton(Button button, NutritionSymbol icon, bool navigation = false)
+    {
+        var foreground = button.TextColor;
+        var label = Text(button.Text);
+        label.TextColor = foreground;
+        label.FontSize = button.FontSize;
+        label.FontAttributes = FontAttributes.Bold;
+        label.VerticalOptions = LayoutOptions.Center;
+        button.TextColor = Colors.Transparent;
+        var iconColor = button.BackgroundColor == NutritionLayout.Accent ? NutritionLayout.Canvas : NutritionLayout.Accent;
+        var overlay = new Grid { InputTransparent = true, ColumnSpacing = navigation ? 10 : 5,
+            HorizontalOptions = navigation ? LayoutOptions.Fill : LayoutOptions.Center,
+            Padding = navigation ? new Thickness(12, 0) : new Thickness(5, 0) };
+        overlay.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        overlay.ColumnDefinitions.Add(new ColumnDefinition(navigation ? GridLength.Star : GridLength.Auto));
+        overlay.Add(new NutritionIcon(icon, navigation ? 21 : 15, iconColor), 0);
+        if (!string.IsNullOrEmpty(button.Text))
+        {
+            overlay.Add(label, 1);
+        }
+        if (navigation)
+        {
+            overlay.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+            overlay.Add(new NutritionIcon(NutritionSymbol.Chevron, 15, foreground), 2);
+        }
+        AutomationProperties.SetExcludedWithChildren(overlay, true);
+        button.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(Button.IsEnabled))
+            {
+                overlay.Opacity = button.IsEnabled ? 1 : .5;
+            }
+        };
+        overlay.Opacity = button.IsEnabled ? 1 : .5;
+        return new Grid { Children = { button, overlay } };
     }
 
     /// <summary>
@@ -65,36 +113,7 @@ internal static class NutritionControls
             return value;
         }
 
-        throw new DataStoreException($"Enter a valid number for {entry.Placeholder}.");
-    }
-
-    /// <summary>
-    /// Formats a confirmed metric and its remaining amount and range.
-    /// </summary>
-    /// <param name="band">The metric to display.</param>
-    /// <param name="preview">Whether this is a target preview without consumed amounts.</param>
-    /// <param name="showProgress">Whether remaining amounts and progress are assessed.</param>
-    /// <returns>The metric label.</returns>
-    public static string Metric(NutrientBand band, bool preview = false, bool showProgress = true)
-    {
-        var unit = band.Name == "Calories" ? "kcal" : "g";
-        var line = preview ? $"{band.Name} {band.Target:0.#} {unit}" : $"{band.Name} {band.Actual?.ToString("0.#") ?? "unknown"} {unit}";
-        if (!preview && band.Target is double target)
-        {
-            line += $" / {target:0.#} {unit}";
-            if (showProgress && band.Actual is double actual)
-            {
-                var progress = target > 0 ? Math.Clamp(100 * actual / target, 0, 100) : 0;
-                line += $" · {Math.Max(0, target - actual):0.#} remaining · {progress:0}%";
-            }
-        }
-
-        if (band.Low is double low)
-        {
-            line += band.Good is double good ? $"\nRange {low:0.#}–{good:0.#} {unit} · high through {band.High:0.#}" : $"\nAt least {low:0.#} {unit}";
-        }
-
-        return band.Assessment is null ? line : $"{line} · {band.Assessment}";
+        throw new DataStoreException($"Enter a valid number for {SemanticProperties.GetDescription(entry) ?? entry.Placeholder}.");
     }
 
     /// <summary>

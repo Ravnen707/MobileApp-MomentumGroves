@@ -1,6 +1,10 @@
 using Android.App;
 using Android.Content.PM;
+using Android.OS;
+using AndroidX.Core.View;
 using Microsoft.Maui;
+using Microsoft.Maui.Platform;
+using MomentumGroves.Mobile.Views.Nutrition;
 
 namespace MomentumGroves.Mobile;
 
@@ -12,4 +16,23 @@ namespace MomentumGroves.Mobile;
                            ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.Density)]
 public class MainActivity : MauiAppCompatActivity
 {
+    /// <summary>
+    /// Applies dark system chrome to match the MAUI navigation bar.
+    /// </summary>
+    /// <param name="savedInstanceState">The previous activity state, if available.</param>
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        if (Window is { } window)
+        {
+            // The app still targets API 34, where the system continues to honor the status bar color.
+#pragma warning disable CA1422
+            window.SetStatusBarColor(NutritionLayout.Header.ToPlatform());
+#pragma warning restore CA1422
+            if (WindowCompat.GetInsetsController(window, window.DecorView) is { } controller)
+            {
+                controller.AppearanceLightStatusBars = false;
+            }
+        }
+    }
 }

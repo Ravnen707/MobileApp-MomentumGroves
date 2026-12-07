@@ -20,9 +20,10 @@ internal sealed class CalculatorPage : ContentPage
     private bool _submitting;
     private bool _busy;
     private bool _example;
-    private readonly VerticalStackLayout _form = new() { Padding = 16, Spacing = 8 };
+    private readonly VerticalStackLayout _form = new() { Padding = 12, Spacing = 6 };
+    private readonly ScrollView _scroll = new();
     private readonly Label _status = Text("", true);
-    private readonly Label _result = Text();
+    private readonly VerticalStackLayout _result = new() { Spacing = 8 };
     private readonly Label _effective = Text("", true);
     private readonly Picker _sex = new() { Title = "Sex", TextColor = Colors.White, ItemsSource = new[] { "Male", "Female" } };
     private readonly Switch _training = new();
@@ -52,21 +53,23 @@ internal sealed class CalculatorPage : ContentPage
         _confirmed = confirmed;
         Title = "Nutrition calculator";
         BackgroundColor = Color.FromArgb("#101417");
-        _form.Children.Add(Text($"Target date {date:d}"));
+        _form.Children.Add(NutritionLayout.Heading($"Targets for {date:d}"));
         _form.Children.Add(_effective);
-        foreach (var field in _numbers)
-        {
-            _form.Children.Add(Text(field.Placeholder!, true));
-            _form.Children.Add(field);
-        }
-        _form.Children.Add(_sex);
-        _form.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { _training, Text("Include training") } });
-        _form.Children.Add(new HorizontalStackLayout { Spacing = 8, Children = { _bmi, Text("Include BMI") } });
+        _form.Children.Add(NutritionLayout.Section(NutritionLayout.IconHeading("Your details", NutritionSymbol.Health),
+            NutritionLayout.Row(NutritionLayout.Input("Current weight", _numbers[0], "kg"), NutritionLayout.Input("Target weight", _numbers[1], "kg")),
+            NutritionLayout.Row(NutritionLayout.Input("Height", _numbers[2], "cm"), NutritionLayout.Input("Age (18\u2013110)", _numbers[3], "yr")),
+            NutritionLayout.Input("Sex", _sex),
+            NutritionLayout.Input("Body fat (optional)", _numbers[8], "%"),
+            ToggleRow("Include BMI", _bmi)));
+        _form.Children.Add(NutritionLayout.Section(NutritionLayout.IconHeading("Activity and targets", NutritionSymbol.Calculator),
+            ToggleRow("Include training", _training),
+            NutritionLayout.Row(NutritionLayout.Input("Training days (0\u20137)", _numbers[4]), NutritionLayout.Input("Daily deficit", _numbers[5], "kcal")),
+            NutritionLayout.Row(NutritionLayout.Input("Protein factor", _numbers[6], "g/kg"), NutritionLayout.Input("Fat percentage", _numbers[7], "%"))));
         _form.Children.Add(Action("Calculate preview", PreviewAsync));
+        _form.Children.Add(_result);
         _save = Action("Save dated targets", SaveAsync, true);
         _form.Children.Add(_save);
-        _form.Children.Add(Action("Refresh saved calculator", RefreshFormAsync));
-        _form.Children.Add(Action("Try example without saving", ExampleAsync));
+        _form.Children.Add(NutritionLayout.Row(Action("Reload settings", RefreshFormAsync), Action("Try example", ExampleAsync)));
         _reapply = Action("Use reviewed version with my inputs", ReapplyAsync);
         _reapply.IsVisible = false;
         _form.Children.Add(_reapply);
@@ -74,10 +77,28 @@ internal sealed class CalculatorPage : ContentPage
         _review.IsVisible = false;
         _form.Children.Add(_review);
         _form.Children.Add(_status);
-        _form.Children.Add(_result);
-        Content = new ScrollView { Content = _form };
+        _scroll.Content = _form;
+        Content = _scroll;
         ApplySettings(settings);
         Fill(settings.Target?.Profile ?? (settings.Profile.Count > 0 ? settings.Profile.Deserialize<NutritionProfile>(SupabaseNutritionStore.Json) : null));
+    }
+
+    /// <summary>
+    /// Pairs a settings switch with its visible and accessible label.
+    /// </summary>
+    /// <param name="label">The toggle label.</param>
+    /// <param name="toggle">The existing switch.</param>
+    /// <returns>The labeled row.</returns>
+    private static View ToggleRow(string label, Switch toggle)
+    {
+        toggle.OnColor = NutritionLayout.Accent;
+        SemanticProperties.SetDescription(toggle, label);
+        var row = new Grid { ColumnDefinitions = { new(GridLength.Star), new(GridLength.Auto) } };
+        var caption = Text(label);
+        caption.VerticalOptions = LayoutOptions.Center;
+        row.Add(caption, 0);
+        row.Add(toggle, 1);
+        return row;
     }
 
     /// <summary>
@@ -147,19 +168,19 @@ internal sealed class CalculatorPage : ContentPage
     /// <summary>
     /// Calculates a preview locally without saving or changing historical data.
     /// </summary>
-    /// <returns>A completed task after rendering the preview.</returns>
-    private Task PreviewAsync()
+    /// <returns>The preview and scrolling task.</returns>
+    private async Task PreviewAsync()
     {
         try
         {
             RenderCalculation(NutritionCalculator.Calculate(ReadProfile()));
             _status.Text = _example ? "Example preview. Reload saved settings to leave example mode." : "Preview";
+            await _scroll.ScrollToAsync(_result, ScrollToPosition.Start, true);
         }
         catch (Exception exception)
         {
             _status.Text = Error(exception);
         }
-        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -168,18 +189,27 @@ internal sealed class CalculatorPage : ContentPage
     /// <param name="value">The preview or confirmed calculation.</param>
     private void RenderCalculation(NutritionCalculation value)
     {
-        var lines = NutritionCalculator.Bands(value.Target, null).Select(band => Metric(band, true)).ToList();
-        lines.Insert(0, $"BMR {value.Bmr:0} kcal · Maintenance {value.Maintenance:0} kcal\n" +
-            $"Energy shares · Protein {value.MacroShares[0]:0}% · Carbs {value.MacroShares[1]:0}% · Fat {value.MacroShares[2]:0}%");
+        var bands = NutritionCalculator.Bands(value.Target, null);
+        _result.Children.Clear();
+        _result.Children.Add(NutritionLayout.Heading("Results"));
+        _result.Children.Add(NutritionLayout.Metric(bands[0], preview: true));
+        _result.Children.Add(NutritionLayout.Row(
+            NutritionLayout.Section("BMR", Text($"{value.Bmr:0} kcal")),
+            NutritionLayout.Section("Maintenance", Text($"{value.Maintenance:0} kcal"))));
+        _result.Children.Add(NutritionLayout.Row(NutritionLayout.Metric(bands[1], preview: true), NutritionLayout.Metric(bands[2], preview: true)));
+        _result.Children.Add(NutritionLayout.Row(NutritionLayout.Metric(bands[3], preview: true), NutritionLayout.Metric(bands[4], preview: true)));
+
+        var statistics = new VerticalStackLayout { Spacing = 6 };
+        statistics.Children.Add(Text($"Protein {value.MacroShares[0]:0}%  \u00b7  Carbs {value.MacroShares[1]:0}%  \u00b7  Fat {value.MacroShares[2]:0}%"));
         if (value.Bmi is double bmi)
         {
-            lines.Add($"BMI {bmi:0.00} · {value.BmiCategory}");
+            statistics.Children.Add(Text($"BMI {bmi:0.00} \u00b7 {value.BmiCategory}"));
         }
         if (value.WeeklyLoss is double loss)
         {
-            lines.Add($"Estimated weekly weight loss {loss:0.00} kg");
+            statistics.Children.Add(Text($"Estimated weekly weight loss {loss:0.00} kg"));
         }
-        _result.Text = string.Join("\n\n", lines);
+        _result.Children.Add(NutritionLayout.Section("Energy shares", statistics));
     }
 
     /// <summary>
@@ -211,7 +241,7 @@ internal sealed class CalculatorPage : ContentPage
         }
         else
         {
-            _result.Text = "";
+            _result.Children.Clear();
         }
     }
 
@@ -375,8 +405,15 @@ internal sealed class CalculatorPage : ContentPage
                 _reapply.IsVisible = true;
                 var profileText = latest.Target?.Profile ?? latest.Profile.Deserialize<NutritionProfile>(SupabaseNutritionStore.Json);
                 _status.Text = $"{Error(failure)}\nSaved profile: {profileText}";
-                _result.Text = latest.Target is { } target ?
-                    string.Join("\n\n", NutritionCalculator.Bands(target, null).Select(band => Metric(band, true))) : "No saved target for this date.";
+                if (latest.Target is { } target)
+                {
+                    RenderCalculation(NutritionCalculator.Describe(target));
+                }
+                else
+                {
+                    _result.Children.Clear();
+                    _result.Children.Add(Text("No saved target for this date.", true));
+                }
             }
             else
             {

@@ -1,3 +1,4 @@
+using MomentumGroves.Mobile.Views.Nutrition;
 using MomentumGroves.Mobile.Service.Supabase;
 using MomentumGroves.Mobile.Views;
 namespace MomentumGroves.Mobile;
@@ -29,7 +30,7 @@ public partial class App : Application
     /// <returns>The application window.</returns>
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        var window = new Window(new NavigationPage(_homePage));
+        var window = new Window(NutritionLayout.Navigation(_homePage));
         window.Created += (_, _) => StartNutritionSync();
         window.Resumed += (_, _) => StartNutritionSync();
         return window;

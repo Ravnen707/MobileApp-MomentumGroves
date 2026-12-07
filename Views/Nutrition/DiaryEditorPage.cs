@@ -14,7 +14,7 @@ internal sealed class DiaryEditorPage : ContentPage
     private readonly DiaryEditorViewModel _model;
     private readonly Action<DiaryEntry> _confirmed;
     private readonly Action<DiaryDay> _refreshed;
-    private readonly VerticalStackLayout _form = new() { Padding = 16, Spacing = 8 };
+    private readonly VerticalStackLayout _form = new() { Padding = 12, Spacing = 6 };
     private readonly Entry _name = Field("Name");
     private readonly Entry _amount;
     private readonly Editor _notes = new() { Placeholder = "Notes", TextColor = Colors.White, AutoSize = EditorAutoSizeOption.TextChanges };
@@ -25,7 +25,8 @@ internal sealed class DiaryEditorPage : ContentPage
         Field("Fat", Keyboard.Numeric), Field("Fibre (optional)", Keyboard.Numeric)
     ];
     private readonly Label _status = Text("", true);
-    private readonly Label _portion = Text();
+    private readonly ContentView _portion = new();
+    private string _portionDescription = "";
     private readonly Button _save;
     private readonly Button _review;
     private readonly bool _editableBasis;
@@ -82,19 +83,17 @@ internal sealed class DiaryEditorPage : ContentPage
             _unit.SelectedIndexChanged += (_, _) => ConvertRecipeAmount(recipeSize!.Value);
         }
         _unit.IsVisible = !drink && !servings && !mixed;
-        _form.Children.Add(Text($"{date:d} · {(drink ? "Drink" : "Food")}"));
-        _form.Children.Add(Text("Name", true));
-        _form.Children.Add(_name);
-        _form.Children.Add(Text(label, true));
-        _form.Children.Add(_amount);
-        _form.Children.Add(_unit);
+        var size = NutritionLayout.Input(label, _amount, drink ? "ml" : null);
+        var quantity = _unit.IsVisible ? NutritionLayout.Row(size, NutritionLayout.Input("Unit", _unit)) : size;
+        var intake = new VerticalStackLayout { Spacing = 9, Children = { NutritionLayout.Input("Name", _name), quantity } };
         if (mixed)
         {
-            _form.Children.Add(Text("A multiplier of 1 keeps the quantities in the original meal.", true));
+            intake.Children.Add(Text("A multiplier of 1 keeps the quantities in the original meal.", true));
         }
+        _form.Children.Add(Text($"{date:d} \u00b7 {(drink ? "Drink" : "Food")}", true));
+        _form.Children.Add(NutritionLayout.Section("Intake details", intake));
         if (_editableBasis)
         {
-            _form.Children.Add(Text(drink ? "Nutrition per 100 ml" : "Nutrition per 100 units"));
             var storedBasis = (drink ? entry["per100ml"] : entry["per100g"] ?? item?["per100g"]) as JsonObject;
             var keys = new[] { "kcal", "protein", "carbs", "fat", "fiber" };
             for (var index = 0; index < keys.Length; index++)
@@ -102,26 +101,39 @@ internal sealed class DiaryEditorPage : ContentPage
                 var value = DiaryPortions.Number(storedBasis?[keys[index]]) ??
                     (storedBasis is null && amount > 0 ? DiaryPortions.Number(entry[keys[index]]) * 100 / amount : null);
                 _basis[index].Text = value?.ToString(CultureInfo.CurrentCulture);
-                _form.Children.Add(Text(_basis[index].Placeholder!, true));
-                _form.Children.Add(_basis[index]);
             }
         }
+        if (_editableBasis)
+        {
+            _form.Children.Add(NutritionLayout.Section(drink ? "Nutrition per 100 ml" : "Nutrition per 100 units",
+                NutritionLayout.Input("Calories", _basis[0], "kcal"),
+                NutritionLayout.Row(NutritionLayout.Input("Protein", _basis[1], "g"), NutritionLayout.Input("Carbohydrates", _basis[2], "g")),
+                NutritionLayout.Row(NutritionLayout.Input("Fat", _basis[3], "g"), NutritionLayout.Input("Fibre (optional)", _basis[4], "g"))));
+        }
         _initialBasis = _basis.Select(field => field.Text).ToArray();
-        _form.Children.Add(Text("Notes", true));
-        _form.Children.Add(_notes);
+        _form.Children.Add(NutritionLayout.Input("Notes", _notes));
         _form.Children.Add(Action("Preview portion", PreviewAsync));
         _save = Action("Save entry", SaveAsync, true);
         _review = Action("Refresh and review", ReviewAsync);
         _review.IsVisible = false;
-        _form.Children.Add(_save);
+        _form.Children.Add(_portion);
+        _form.Children.Add(NutritionLayout.Row(Action("Cancel", CancelAsync), _save));
         _form.Children.Add(_review);
         _form.Children.Add(_status);
-        _form.Children.Add(_portion);
         Content = new ScrollView { Content = _form };
         ShowPortion(entry);
     }
 
     private readonly string?[] _initialBasis;
+
+    /// <summary>
+    /// Leaves the form using the same navigation as the page back action.
+    /// </summary>
+    /// <returns>The navigation task.</returns>
+    private Task CancelAsync()
+    {
+        return !_busy && Navigation.NavigationStack.LastOrDefault() == this ? Navigation.PopAsync() : Task.CompletedTask;
+    }
 
     /// <summary>
     /// Enables feedback while the editor is visible.
@@ -228,9 +240,30 @@ internal sealed class DiaryEditorPage : ContentPage
     private void ShowPortion(JsonObject entry)
     {
         var parts = entry["ingredientItems"] is JsonArray items ? DiaryPortions.DescribeIngredients(items) : entry["ingredients"]?.ToString();
-        _portion.Text = $"{DiaryPortions.Number(entry["kcal"]):0.#} kcal · Protein {DiaryPortions.Number(entry["protein"]):0.#} g\n" +
-            $"Carbs {DiaryPortions.Number(entry["carbs"]):0.#} g · Fat {DiaryPortions.Number(entry["fat"]):0.#} g · " +
-            $"Fibre {DiaryPortions.Number(entry["fiber"])?.ToString("0.#") ?? "unknown"}\n{parts}".TrimEnd();
+        var kcal = DiaryPortions.Number(entry["kcal"]);
+        var protein = DiaryPortions.Number(entry["protein"]);
+        var carbs = DiaryPortions.Number(entry["carbs"]);
+        var fat = DiaryPortions.Number(entry["fat"]);
+        var fibre = DiaryPortions.Number(entry["fiber"]);
+        var amount = entry["type"]?.ToString() == "drink" ? $"{DiaryPortions.Number(entry["ml"] ?? entry["grams"]):0.###} ml" :
+            entry["unit"] is { } unit ? $"{DiaryPortions.Number(entry["grams"]):0.###} {unit}" : "Mixed portion";
+        _portionDescription = $"{kcal:0.#} kcal \u00b7 Protein {protein:0.#} g\nCarbs {carbs:0.#} g \u00b7 Fat {fat:0.#} g \u00b7 Fibre {fibre?.ToString("0.#") ?? "unknown"}\n{parts}".TrimEnd();
+        var summary = new VerticalStackLayout
+        {
+            Spacing = 7,
+            Children =
+            {
+                NutritionLayout.Heading("Portion preview"),
+                NutritionLayout.Row(Text(amount, true), NutritionLayout.IconHeading($"{kcal:0.#} kcal", NutritionSymbol.Calories)),
+                NutritionLayout.Row(Text($"Protein {protein:0.#} g"), Text($"Carbs {carbs:0.#} g")),
+                NutritionLayout.Row(Text($"Fat {fat:0.#} g"), Text(fibre is double grams ? $"Fibre {grams:0.#} g" : "Fibre unknown"))
+            }
+        };
+        if (!string.IsNullOrWhiteSpace(parts))
+        {
+            summary.Children.Add(Text(parts, true));
+        }
+        _portion.Content = NutritionLayout.Surface(summary, highlight: true);
     }
 
     /// <summary>
@@ -381,7 +414,7 @@ internal sealed class DiaryEditorPage : ContentPage
                 return;
             }
             if (await DisplayAlert("Review saved entry",
-                    $"{entry.Entry["name"]} · {entry.Entry["grams"]} {entry.Entry["unit"]}\n{_portion.Text}\nNotes: {entry.Entry["notes"]}\nUse this version with your draft?",
+                    $"{entry.Entry["name"]} · {entry.Entry["grams"]} {entry.Entry["unit"]}\n{_portionDescription}\nNotes: {entry.Entry["notes"]}\nUse this version with your draft?",
                     "Use version", "Keep draft"))
             {
                 _useDraftBasis = _editableBasis && !_basis.Select(field => field.Text).SequenceEqual(_initialBasis);

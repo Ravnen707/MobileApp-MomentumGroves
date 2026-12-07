@@ -17,7 +17,7 @@
             <Button Text="Scan barcode" Clicked="ScanBarcodeClicked" BackgroundColor="#34413b" TextColor="#eef2f1" />
             <Label x:Name="ScanStatus" TextColor="#9ba9ac" IsVisible="False" />
             <Label Text="Food name *" TextColor="#eef2f1" />
-            <Entry x:Name="NameInput" Placeholder="Food name" MaxLength="200" TextColor="#eef2f1" PlaceholderColor="#9ba9ac" BackgroundColor="#101417" />
+            <Entry x:Name="NameInput" SemanticProperties.Description="Food name" MaxLength="200" TextColor="#eef2f1" PlaceholderColor="#9ba9ac" BackgroundColor="#101417" />
             <Label Text="Nutrition per" TextColor="#eef2f1" />
             <Picker x:Name="UnitInput" Title="Unit" TextColor="#eef2f1" BackgroundColor="#101417">
               <Picker.Items><x:String>100 g</x:String><x:String>100 ml</x:String></Picker.Items>

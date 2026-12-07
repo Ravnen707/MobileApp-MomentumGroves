@@ -40,16 +40,13 @@ internal sealed class NutritionLibraryViewModel
         {
             case NutritionLibraryKind.Recipes:
                 var recipes = await _store.ReadRecipesAsync(null, NextCursor, token).ConfigureAwait(false);
-                return (recipes.Items.Select(item => new NutritionChoice(item.Id, item.Name,
-                    $"{item.Kcal:0.#} kcal total" + (item.MealWeightInGrams is double grams ? $" · {grams:0.#} g" : ""), item)).ToArray(), recipes.NextAfterId);
+                return (recipes.Items.Select(RecipeChoice).ToArray(), recipes.NextAfterId);
             case NutritionLibraryKind.Servings:
                 var servings = await _store.ReadServingsAsync(null, NextCursor, token).ConfigureAwait(false);
-                return (servings.Items.Select(item => new NutritionChoice(item.Id, item.Name,
-                    $"{item.Weight:0.#} g · {item.SourceName ?? "Source unavailable"}", item)).ToArray(), servings.NextAfterId);
+                return (servings.Items.Select(ServingChoice).ToArray(), servings.NextAfterId);
             default:
                 var foods = await _store.ReadFoodsAsync(NextCursor, token).ConfigureAwait(false);
-                return (foods.Select(item => new NutritionChoice(item.Id, item.Name, $"{item.Kcal:0.#} kcal per 100 {item.Unit}", item)).ToArray(),
-                    foods.Count == 100 ? foods[^1].Id : null);
+                return (foods.Select(FoodChoice).ToArray(), foods.Count == 100 ? foods[^1].Id : null);
         }
     }
 
@@ -82,18 +79,70 @@ internal sealed class NutritionLibraryViewModel
     private NutritionChoice SearchChoice(NutritionSearchHit hit)
     {
         var json = SupabaseNutritionStore.Json;
-        switch (Kind)
+        return Kind switch
         {
-            case NutritionLibraryKind.Recipes:
-                var recipe = hit.Source.Deserialize<NutritionRecipe>(json)!;
-                return new(hit.Id, hit.Name, recipe.FinishedWeight is > 0 ? $"{recipe.FinishedWeight:0.#} g" : "Recipe", recipe);
-            case NutritionLibraryKind.Servings:
-                var serving = hit.Source.Deserialize<NutritionServing>(json)!;
-                return new(hit.Id, hit.Name, $"{serving.Weight:0.#} g", serving);
-            default:
-                var food = hit.Source.Deserialize<NutritionFood>(json)!;
-                return new(hit.Id, hit.Name, $"{food.Kcal:0.#} kcal per 100 {food.Unit}", food);
-        }
+            NutritionLibraryKind.Recipes => RecipeChoice(hit.Source.Deserialize<NutritionRecipe>(json)!),
+            NutritionLibraryKind.Servings => ServingChoice(hit.Source.Deserialize<NutritionServing>(json)!),
+            _ => FoodChoice(hit.Source.Deserialize<NutritionFood>(json)!)
+        };
+    }
+
+    /// <summary>
+    /// Displays the food's available nutrition per 100 units.
+    /// </summary>
+    /// <param name="food">The food already present in the page response.</param>
+    /// <returns>The display row.</returns>
+    private static NutritionChoice FoodChoice(NutritionFood food)
+    {
+        return new(food.Id, food.Name,
+            NutritionLine(new(food.Kcal, food.Protein, food.Carbs, food.Fat, food.Fiber), $"per 100 {food.Unit}"), food);
+    }
+
+    /// <summary>
+    /// Displays the recipe's available totals and weight without loading its detail.
+    /// </summary>
+    /// <param name="recipe">The recipe summary already available.</param>
+    /// <returns>The display row.</returns>
+    private static NutritionChoice RecipeChoice(NutritionRecipe recipe)
+    {
+        var weight = recipe.MealWeightInGrams ?? recipe.FinishedWeight;
+        var line = NutritionLine(new(recipe.Kcal, recipe.Protein, recipe.Carbs, recipe.Fat, recipe.Fiber),
+            weight is > 0 ? $"{weight:0.#} g total" : "Recipe");
+        return new(recipe.Id, recipe.Name, line, recipe);
+    }
+
+    /// <summary>
+    /// Displays the serving weight and any nutrition supplied in the page response.
+    /// </summary>
+    /// <param name="serving">The serving summary already available.</param>
+    /// <returns>The display row.</returns>
+    private static NutritionChoice ServingChoice(NutritionServing serving)
+    {
+        var size = $"{serving.Weight:0.#} g \u00b7 {serving.SourceName ?? "Source unavailable"}";
+        var line = serving.Nutrition is { } basis
+            ? NutritionLine(new(basis.Kcal, basis.Protein, basis.Carbs, basis.Fat, basis.Fiber), size)
+            : size;
+        return new(serving.Id, serving.Name, line, serving);
+    }
+
+    /// <summary>
+    /// Formats only the nutrients that the loaded row actually contains.
+    /// </summary>
+    /// <param name="nutrients">The available values.</param>
+    /// <param name="basis">The measurement context.</param>
+    /// <returns>A compact calorie and macro description.</returns>
+    private static string NutritionLine(Nutrients nutrients, string basis)
+    {
+        var main = nutrients.Kcal is double kcal ? $"{kcal:0.#} kcal \u00b7 {basis}" : basis;
+        var macros = new[]
+        {
+            nutrients.Protein is double protein ? $"P {protein:0.#} g" : null,
+            nutrients.Carbs is double carbs ? $"C {carbs:0.#} g" : null,
+            nutrients.Fat is double fat ? $"F {fat:0.#} g" : null,
+            nutrients.Fiber is double fibre ? $"Fibre {fibre:0.#} g" : null
+        }.OfType<string>();
+        var details = string.Join(" \u00b7 ", macros);
+        return details.Length == 0 ? main : $"{main}\n{details}";
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using Microsoft.Maui.Handlers;
 using MomentumGroves.Mobile.Configuration;
 using MomentumGroves.Mobile.Data;
 using MomentumGroves.Mobile.Data.Local;
@@ -25,6 +26,7 @@ public static class MauiProgram
         var builder = MauiApp.CreateBuilder();
         builder.UseMauiApp<App>();
         builder.UseBarcodeReader();
+        ConfigureInputChrome();
         var url = Preferences.Default.Get(SupabaseConfiguration.ProjectUrlKey, "");
         var key = Preferences.Default.Get(SupabaseConfiguration.PublishableKey, "");
         var cloudEnabled = Preferences.Default.Get(SupabaseConfiguration.CloudEnabledKey, false);
@@ -71,5 +73,40 @@ public static class MauiProgram
         builder.Services.AddTransient<SettingsMenuPage>();
         builder.Services.AddSingleton<HomePage>();
         return builder.Build();
+    }
+
+    /// <summary>
+    /// Removes default Android field underlines while respecting explicit MAUI backgrounds.
+    /// </summary>
+    private static void ConfigureInputChrome()
+    {
+        EntryHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        EditorHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        PickerHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
+        DatePickerHandler.Mapper.AppendToMapping(nameof(IView.Background), (handler, view) =>
+        {
+            if (view.Background is null)
+            {
+                handler.PlatformView.Background = null;
+            }
+        });
     }
 }

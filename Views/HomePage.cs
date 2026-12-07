@@ -16,8 +16,8 @@ public sealed class HomePage : ContentPage
         BackgroundColor = Color.FromArgb("#101417");
         var content = new VerticalStackLayout
         {
-            Padding = 24,
-            Spacing = 14,
+            Padding = 20,
+            Spacing = 8,
             Children =
             {
                 new Image
@@ -43,8 +43,17 @@ public sealed class HomePage : ContentPage
         }
         foreach (var (label, resolve) in pages)
         {
-            var primary = label == "Nutrition";
-            var button = new Button { Text = label, BackgroundColor = Color.FromArgb(primary ? "#a6da7e" : "#27312b"), TextColor = primary ? Color.FromArgb("#101417") : Colors.White };
+            var symbol = label switch
+            {
+                "Training" => NutritionSymbol.Training, "Food" => NutritionSymbol.Food,
+                "Nutrition" => NutritionSymbol.Calories, _ => NutritionSymbol.Settings
+            };
+            var button = new Button
+            {
+                Text = label, BackgroundColor = NutritionLayout.Panel, TextColor = Colors.White,
+                BorderColor = NutritionLayout.Line, BorderWidth = 1, CornerRadius = 13, MinimumHeightRequest = 46, FontSize = 15, Padding = new Thickness(8, 3)
+            };
+            SemanticProperties.SetDescription(button, label);
             buttons.Add(button);
             button.Clicked += async (_, _) =>
             {
@@ -61,10 +70,10 @@ public sealed class HomePage : ContentPage
                     SetEnabled(buttons, true);
                 }
             };
-            content.Children.Add(button);
+            content.Children.Add(NutritionControls.IconButton(button, symbol, navigation: true));
         }
 
-        Content = content;
+        Content = new ScrollView { Content = content };
     }
 
     /// <summary>

@@ -110,7 +110,7 @@ public partial class MainPage : ContentPage
         _openingScanner = true;
         try
         {
-            await Navigation.PushModalAsync(new NavigationPage(scanner));
+            await Navigation.PushModalAsync(Nutrition.NutritionLayout.Navigation(scanner));
         }
         finally
         {

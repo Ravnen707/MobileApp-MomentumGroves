@@ -45,8 +45,20 @@ internal sealed class NutritionLibraryPage : ContentPage
             }
         };
         _more = Action("Load more", LoadAsync);
-        var layout = new Grid { Padding = 16, RowSpacing = 8, RowDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } };
-        layout.Add(new VerticalStackLayout { Spacing = 6, Children = { _query, _status } }, 0, 0);
+        var layout = new Grid { Padding = 12, RowSpacing = 4, RowDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) } };
+        var search = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star) }, ColumnSpacing = 6 };
+        search.Add(new NutritionIcon(NutritionSymbol.Search, 19), 0);
+        _query.MinimumHeightRequest = 44;
+        search.Add(_query, 1);
+        _status.IsVisible = false;
+        _status.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(Label.Text))
+            {
+                _status.IsVisible = !string.IsNullOrEmpty(_status.Text);
+            }
+        };
+        layout.Add(new VerticalStackLayout { Spacing = 3, Children = { NutritionLayout.Surface(search, padding: 2), _status } }, 0, 0);
         layout.Add(_results, 0, 1);
         layout.Add(_more, 0, 2);
         Content = layout;
@@ -241,13 +253,26 @@ internal sealed class NutritionLibraryPage : ContentPage
     /// Creates a virtualized row bound to a single library item.
     /// </summary>
     /// <returns>The reusable row layout.</returns>
-    private static View CreateRow()
+    private View CreateRow()
     {
         var title = Text();
         title.SetBinding(Label.TextProperty, nameof(NutritionChoice.Name));
         var details = Text("", true);
         details.SetBinding(Label.TextProperty, nameof(NutritionChoice.Details));
-        return new VerticalStackLayout { BackgroundColor = Color.FromArgb("#1a2025"), Padding = 12,
-            Margin = new Thickness(0, 0, 0, 8), Children = { title, details } };
+        title.FontAttributes = FontAttributes.Bold;
+        var icon = new NutritionIcon(_model.Kind switch
+        {
+            NutritionLibraryKind.Recipes => NutritionSymbol.Recipe,
+            NutritionLibraryKind.Servings => NutritionSymbol.Serving,
+            _ => NutritionSymbol.Food
+        });
+        var arrow = new NutritionIcon(NutritionSymbol.Chevron, 13, NutritionLayout.Accent);
+        var row = new Grid { ColumnDefinitions = { new(GridLength.Auto), new(GridLength.Star), new(GridLength.Auto) }, ColumnSpacing = 10 };
+        row.Add(icon, 0);
+        row.Add(new VerticalStackLayout { Spacing = 2, Children = { title, details } }, 1);
+        row.Add(arrow, 2);
+        var card = NutritionLayout.Surface(row);
+        card.Margin = new Thickness(0, 0, 0, 5);
+        return card;
     }
 }
