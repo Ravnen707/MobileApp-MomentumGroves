@@ -13,6 +13,9 @@ public sealed class OfflineTrainingPage : ContentPage
     private readonly TrainingSyncService _sync;
     private readonly ITrainingStore _store;
     private readonly DataProvider _provider;
+    private readonly TrainingCompletionSection? _completion;
+    private readonly IDispatcherTimer? _completionWeekTimer;
+    private Window? _completionWindow;
     private readonly Picker _groups = new() { Title = "Programme group", TextColor = Colors.White };
     private readonly CollectionView _programmes = new() { SelectionMode = SelectionMode.None };
     private readonly ObservableCollection<TrainingRow> _rows = [];
@@ -48,13 +51,19 @@ public sealed class OfflineTrainingPage : ContentPage
     private readonly Dictionary<string, (string Text, decimal BaseKg)> _drafts = new();
     private TrainingState _state = new(null, []);
 
+    /// <summary>
+    /// Creates the mobile Training page for the active data provider.
+    /// </summary>
+    /// <param name="sync">The standalone PC sync service.</param>
+    /// <param name="store">The active training store.</param>
+    /// <param name="provider">The active provider and account scope.</param>
     public OfflineTrainingPage(TrainingSyncService sync, ITrainingStore store, DataProvider provider)
     {
         _sync = sync;
         _store = store;
         _provider = provider;
         var refresh = Action("Refresh programmes");
-        refresh.Clicked += async (_, _) => await RefreshAsync(reviewDrafts: true);
+        refresh.Clicked += async (_, _) => await RefreshFromButtonAsync();
         Title = "Training";
         BackgroundColor = Color.FromArgb("#101417");
         _accountRevision = provider.AccountRevision;
@@ -65,6 +74,18 @@ public sealed class OfflineTrainingPage : ContentPage
                 ShowGroup();
         };
         _programmes.ItemsSource = _rows;
+        if (store is SupabaseTrainingStore cloud)
+        {
+            _completion = new TrainingCompletionSection(cloud);
+            _programmes.Header = new VerticalStackLayout
+            {
+                Spacing = 6,
+                Children = { Text("My programmes", 20), _completion }
+            };
+            _completionWeekTimer = Dispatcher.CreateTimer();
+            _completionWeekTimer.Interval = TimeSpan.FromMinutes(1);
+            _completionWeekTimer.Tick += async (_, _) => await _completion.RefreshIfWeekChangedAsync();
+        }
         _programmes.ItemTemplate = new DataTemplate(() =>
         {
             var cell = new ContentView { Margin = new Thickness(0, 0, 0, 8) };
@@ -139,10 +160,25 @@ public sealed class OfflineTrainingPage : ContentPage
         Content = layout;
     }
 
+    /// <summary>
+    /// Loads the visible training data and subscribes to foreground refreshes.
+    /// </summary>
     protected override async void OnAppearing()
     {
         base.OnAppearing();
         _visible = true;
+        if (_completion is not null)
+        {
+            _completionWindow = Window;
+            if (_completionWindow is not null)
+            {
+                _completionWindow.Resumed += RefreshCompletionOnResume;
+            }
+
+            _completionWeekTimer?.Start();
+        }
+
+        var completionRefresh = _completion?.ShowAsync() ?? Task.CompletedTask;
         var address = _provider.IsCloud ? null : _sync.CacheAddress;
         if (_accountRevision != _provider.AccountRevision || _pcAddress != address)
         {
@@ -165,19 +201,53 @@ public sealed class OfflineTrainingPage : ContentPage
         if (_writing)
         {
             _refreshAfterWrite = true;
+            await completionRefresh;
             return;
         }
 
         LoadVisibleImages(_imageRange.First, _imageRange.Last);
-        await RefreshAsync();
+        await Task.WhenAll(RefreshAsync(), completionRefresh);
     }
 
+    /// <summary>
+    /// Stops foreground refreshes and clears the completion section when leaving Training.
+    /// </summary>
     protected override void OnDisappearing()
     {
         _visible = false;
+        if (_completionWindow is not null)
+        {
+            _completionWindow.Resumed -= RefreshCompletionOnResume;
+            _completionWindow = null;
+        }
+
+        _completionWeekTimer?.Stop();
+        _completion?.Hide();
         _refresh?.Cancel();
         _images?.Cancel();
         base.OnDisappearing();
+    }
+
+    /// <summary>
+    /// Refreshes the current week when the application returns to the foreground.
+    /// </summary>
+    /// <param name="sender">The application window.</param>
+    /// <param name="args">The resume event.</param>
+    private async void RefreshCompletionOnResume(object? sender, EventArgs args)
+    {
+        if (_completion is not null)
+        {
+            await _completion.RefreshAsync();
+        }
+    }
+
+    /// <summary>
+    /// Updates both the training list and weekly completion on an explicit refresh.
+    /// </summary>
+    /// <returns>The combined refresh task.</returns>
+    private Task RefreshFromButtonAsync()
+    {
+        return Task.WhenAll(RefreshAsync(reviewDrafts: true), _completion?.RefreshAsync() ?? Task.CompletedTask);
     }
 
     private async Task RefreshAsync(bool reviewDrafts = false)
