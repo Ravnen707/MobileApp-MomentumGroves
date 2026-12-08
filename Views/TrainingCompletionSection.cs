@@ -10,10 +10,12 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
     private readonly SupabaseTrainingStore _store;
     private readonly Label _week = new() { TextColor = Color.FromArgb("#eef2f1"), FontSize = 14 };
     private readonly Label _status = new() { TextColor = Color.FromArgb("#9ba9ac"), FontSize = 13 };
-    private readonly FlexLayout _boxes = new() { Wrap = FlexWrap.Wrap, AlignItems = FlexAlignItems.Stretch };
+    private readonly FlexLayout _boxes = new() { Wrap = FlexWrap.Wrap, AlignItems = FlexAlignItems.Stretch, IsEnabled = false };
     private CancellationTokenSource? _read;
+    private Task? _readTask;
     private DateOnly _weekStart;
     private bool _visible, _saving, _refreshAfterSave;
+    private bool _changeNeedsRetry;
 
     /// <summary>
     /// Creates the compact dashboard completion section for cloud training.
@@ -45,9 +47,11 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
     public void Hide()
     {
         _visible = false;
+        _changeNeedsRetry = false;
+        _boxes.IsEnabled = false;
         _read?.Cancel();
         _boxes.Children.Clear();
-        _status.Text = "";
+        SetStatus("");
     }
 
     /// <summary>
@@ -64,18 +68,19 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
     /// Loads the current dashboard programmes without reloading the training list.
     /// </summary>
     /// <param name="notice">An optional save outcome to display after reconciliation.</param>
-    /// <returns>The completion refresh task.</returns>
-    public async Task RefreshAsync(string? notice = null)
+    /// <returns>The active weekly read task, or a completed task when the refresh is deferred or hidden.</returns>
+    public Task RefreshAsync(string? notice = null)
     {
         if (!_visible)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         var today = DateOnly.FromDateTime(DateTime.Today);
         var start = SupabaseTrainingStore.WeekStart(today);
         if (start != _weekStart)
         {
+            _boxes.IsEnabled = false;
             _read?.Cancel();
             _weekStart = start;
             _week.Text = $"{start:ddd, d MMM} – {start.AddDays(6):ddd, d MMM}";
@@ -86,14 +91,27 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
         if (_saving)
         {
             _refreshAfterSave = true;
-            return;
+            return Task.CompletedTask;
         }
 
-        if (_read is { IsCancellationRequested: false })
+        if (_read is { IsCancellationRequested: false } && _readTask is not null)
         {
-            return;
+            return _readTask;
         }
 
+        _readTask = ReadWeekAsync(today, start, notice);
+        return _readTask;
+    }
+
+    /// <summary>
+    /// Loads and displays the requested week while the read owns the checkbox state.
+    /// </summary>
+    /// <param name="today">The local date sent to the completion RPC.</param>
+    /// <param name="start">The Monday represented by the result.</param>
+    /// <param name="notice">An optional save outcome to display after reconciliation.</param>
+    /// <returns>The task that finishes after the read and its UI update.</returns>
+    private async Task ReadWeekAsync(DateOnly today, DateOnly start, string? notice)
+    {
         using var request = new CancellationTokenSource();
         _read = request;
         _boxes.IsEnabled = false;
@@ -130,7 +148,8 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
             if (_read == request)
             {
                 _read = null;
-                _boxes.IsEnabled = true;
+                _readTask = null;
+                _boxes.IsEnabled = _visible && !_saving;
             }
         }
     }
@@ -143,21 +162,9 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
     /// <returns>The programme's completion box.</returns>
     private Border CreateBox(ProgrammeCompletion programme, DateOnly weekStart)
     {
-        var confirmed = programme.Completed == true;
+        var confirmed = programme.Completed ?? throw new DataStoreException("Supabase did not return programme completion.");
         var checkBox = new CheckBox { IsChecked = confirmed, Color = Color.FromArgb("#67c79c"), VerticalOptions = LayoutOptions.Center };
         SemanticProperties.SetDescription(checkBox, $"Weekly completion for {programme.Title}");
-        checkBox.CheckedChanged += async (_, args) =>
-        {
-            if (args.Value != confirmed)
-            {
-                checkBox.IsChecked = confirmed;
-                await SaveAsync(programme.ProgrammeId, weekStart, args.Value, value =>
-                {
-                    confirmed = value;
-                    checkBox.IsChecked = value;
-                });
-            }
-        };
 
         var label = new Label
         {
@@ -173,6 +180,18 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
             StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = 8 },
             Padding = new Thickness(8, 0), Margin = new Thickness(0, 0, 6, 6), Content = row
         };
+        checkBox.CheckedChanged += async (_, args) =>
+        {
+            if (args.Value != confirmed)
+            {
+                checkBox.IsChecked = confirmed;
+                await SaveAsync(box, programme.ProgrammeId, weekStart, args.Value, value =>
+                {
+                    confirmed = value;
+                    checkBox.IsChecked = value;
+                });
+            }
+        };
         FlexLayout.SetBasis(box, new FlexBasis(0.47f, true));
         return box;
     }
@@ -180,22 +199,31 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
     /// <summary>
     /// Saves a change and reconciles ambiguous results or a removed programme with the server.
     /// </summary>
+    /// <param name="box">The originating programme box, which must still belong to the displayed snapshot.</param>
     /// <param name="programmeId">The stable dashboard programme ID.</param>
     /// <param name="weekStart">The Monday represented by the checkbox.</param>
     /// <param name="completed">The completion state requested by the user.</param>
     /// <param name="apply">Updates the originating checkbox after confirmation.</param>
     /// <returns>The save and any required refresh task.</returns>
-    private async Task SaveAsync(string programmeId, DateOnly weekStart, bool completed, Action<bool> apply)
+    private async Task SaveAsync(Border box, string programmeId, DateOnly weekStart, bool completed, Action<bool> apply)
     {
-        if (!_visible || _saving || _read is not null)
+        if (!_visible)
         {
             return;
         }
 
+        if (_saving || _read is { IsCancellationRequested: false } || !_boxes.IsEnabled || !_boxes.Children.Contains(box))
+        {
+            _changeNeedsRetry = true;
+            SetStatus("");
+            return;
+        }
+
+        _changeNeedsRetry = false;
         var today = DateOnly.FromDateTime(DateTime.Today);
         if (SupabaseTrainingStore.WeekStart(today) != weekStart)
         {
-            await RefreshAsync();
+            await RefreshAsync("The week changed. Try the change again for the current week.");
             return;
         }
 
@@ -210,9 +238,9 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
             {
                 notice = "This programme is no longer in the dashboard group.";
             }
-            else if (_visible && weekStart == _weekStart)
+            else if (_visible && _boxes.Children.Contains(box))
             {
-                apply(result.Completed == true);
+                apply(result.Completed ?? throw new DataStoreException("Supabase did not return the saved programme completion."));
                 SetStatus("");
             }
         }
@@ -233,16 +261,22 @@ internal sealed class TrainingCompletionSection : VerticalStackLayout
         }
         else
         {
-            _boxes.IsEnabled = true;
+            _boxes.IsEnabled = _visible;
         }
     }
 
     /// <summary>
-    /// Shows feedback only when there is a message for the user.
+    /// Shows operation feedback and keeps a rejected change visible until the next accepted attempt.
     /// </summary>
     /// <param name="message">The completion status text.</param>
     private void SetStatus(string message)
     {
+        if (_changeNeedsRetry)
+        {
+            const string retry = "Your change wasn't applied. Try again when the checkboxes are available.";
+            message = message.Length == 0 ? retry : $"{message} {retry}";
+        }
+
         _status.Text = message;
         _status.IsVisible = message.Length > 0;
     }
