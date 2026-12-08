@@ -27,6 +27,9 @@ public static class TrainingData
             writer.WriteStringValue(value);
     }
     public sealed record Programmes(List<TrainingGroup> Groups);
+    public sealed record ProgrammeCompletion(string ProgrammeId, string Title, bool? Completed);
+    public sealed record WeeklyCompletion(string Status, string WeekStart, List<ProgrammeCompletion>? Programmes);
+    public sealed record CompletionSave(string Status, string? ProgrammeId, string? WeekStart, bool? Completed);
     public sealed record WeightEdit(Guid ChangeId, string ExerciseId, decimal BaseKg, decimal Kg,
         string? Status = null);
     public sealed record WeightSave(decimal Kg, IReadOnlyList<WeightEdit>? Pending = null, decimal? ProgrammeKg = null);
